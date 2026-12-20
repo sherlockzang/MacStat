@@ -8,7 +8,11 @@ if [[ ! -f "Resources/AppIcon.icns" ]]; then
   bash Scripts/generate-icon.sh
 fi
 
-swift build --build-system native --sdk "$(xcrun --sdk macosx --show-sdk-path)" -c release
+bash Scripts/fetch-sparkle.sh
+sparkle="$PROJECT_DIR/Vendor/Sparkle"
+swift build --build-system native --sdk "$(xcrun --sdk macosx --show-sdk-path)" -c release \
+  -Xswiftc -F -Xswiftc "$sparkle" -Xlinker -F -Xlinker "$sparkle" \
+  -Xlinker -rpath -Xlinker @executable_path/../Frameworks
 BIN_DIR="$(swift build --build-system native --sdk "$(xcrun --sdk macosx --show-sdk-path)" --show-bin-path -c release)"
 
 sdk="$(otool -l "$BIN_DIR/MacStat" | awk '$1 == "sdk" {print $2; exit}')"
@@ -49,11 +53,27 @@ cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.3.3</string>
+    <string>1.4.0</string>
     <key>CFBundleVersion</key>
-    <string>7</string>
+    <string>8</string>
     <key>LSMinimumSystemVersion</key>
     <string>15.0</string>
+    <key>SUFeedURL</key>
+    <string>https://github.com/sherlockzang/MacStat/releases/latest/download/appcast.xml</string>
+    <key>SUPublicEDKey</key>
+    <string>irtw7oavuZpVFxMvGlo1nIf+7/g8zheCEkzZBBPODug=</string>
+    <key>SURequireSignedFeed</key>
+    <true/>
+    <key>SURequireFeedBundleIdentifier</key>
+    <true/>
+    <key>SUVerifyUpdateBeforeExtraction</key>
+    <true/>
+    <key>SUEnableAutomaticChecks</key>
+    <true/>
+    <key>SUScheduledCheckInterval</key>
+    <integer>86400</integer>
+    <key>SUAutomaticallyUpdate</key>
+    <false/>
     <key>LSUIElement</key>
     <true/>
     <key>NSHighResolutionCapable</key>
@@ -62,6 +82,11 @@ cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
-codesign --force --deep --sign - "$APP_DIR"
+mkdir -p "$APP_DIR/Contents/Frameworks"
+ditto "$sparkle/Sparkle.framework" "$APP_DIR/Contents/Frameworks/Sparkle.framework"
+cp "$sparkle/LICENSE" "$APP_DIR/Contents/Resources/Sparkle-LICENSE.txt"
+otool -L "$APP_DIR/Contents/MacOS/MacStat" | grep -F '@rpath/Sparkle.framework/'
+codesign --force --sign - "$APP_DIR/Contents/Helpers/macstat-helper"
+codesign --force --sign - "$APP_DIR"
 codesign --verify --deep --strict "$APP_DIR"
 echo "Built and signed $APP_DIR"

@@ -22,7 +22,7 @@ public final class PopoverViewController: NSViewController {
 
     public let overviewVC = OverviewViewController()
     public let fanVC = FanControlViewController()
-    public let diagVC = DiagnosticsViewController()
+    public private(set) var diagVC = DiagnosticsViewController()
     public let toolsVC = ToolsViewController()
 
     public private(set) var currentTab: PopoverTab = .status
@@ -30,6 +30,25 @@ public final class PopoverViewController: NSViewController {
     public var onRefreshRequested: (() -> Void)?
     public var onOpenSettings: ((Int) -> Void)?
     public var onOpenSnapshot: (() -> Void)?
+
+    // Retain models, callbacks and any interactive state without keeping idle layers alive.
+    func compactForIdle() -> PopoverViewController {
+        guard !overviewVC.hasDetailState, !fanVC.hasFilterState, !toolsVC.hasOpenPicker else { return self }
+        let replacement = PopoverViewController()
+        replacement.currentTab = currentTab
+        replacement.onTabChanged = onTabChanged
+        replacement.onRefreshRequested = onRefreshRequested
+        replacement.onOpenSettings = onOpenSettings
+        replacement.onOpenSnapshot = onOpenSnapshot
+        replacement.sensorsVC.continueSession(from:sensorsVC)
+        // Keep the selected timeline point and any chart being exported.
+        if diagVC.isViewLoaded {
+            diagVC.view.removeFromSuperview()
+            diagVC.removeFromParent()
+            replacement.diagVC = diagVC
+        }
+        return replacement
+    }
 
     public override func loadView() {
         let root = PanelBackground(frame: NSRect(origin: .zero, size: NativeUI.panelSize))
@@ -138,7 +157,7 @@ public final class PopoverViewController: NSViewController {
         toolsVC.onToggleStateChanged = { [weak self] in self?.refreshAllToggleStates() }
         diagVC.onExportSnapshot = { [weak self] in self?.onOpenSnapshot?() }
 
-        selectTab(.status)
+        selectTab(currentTab)
     }
 
     public func selectTab(_ tab: PopoverTab) {
@@ -196,12 +215,18 @@ public final class PopoverViewController: NSViewController {
         onTabChanged?(tab)
     }
 
+    private let clockFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss"
+        return f
+    }()
+
     public func updateFooter(uptime: TimeInterval, updatedAt: Date, selfFootprintMB: Double) {
-        let tf = DateFormatter()
-        tf.dateFormat = "HH:mm:ss"
+        let tf = clockFormatter
         let up = MacStatFormat.uptime(seconds: uptime)
         let interval = Int(AppPreferences.shared.refreshInterval)
-        footerLabel.stringValue = "已运行 "+up+"     ·     "+tf.string(from:updatedAt)+" 更新"
+        let memory = selfFootprintMB > 0 ? String(format:"%.0f MB", selfFootprintMB) : "—"
+        footerLabel.stringValue = "已运行 " + up + "   ·   " + tf.string(from:updatedAt) + " 更新   ·   MacStat " + memory
         footerLabel.toolTip = String(format:"每 %d 秒更新 · MacStat %.0f MB", interval, selfFootprintMB)
     }
 
@@ -238,6 +263,7 @@ public final class PopoverViewController: NSViewController {
         let settingsItem = NSMenuItem(title: "设置…", action: #selector(openSettingsClicked), keyEquivalent: ",")
         settingsItem.target = self
         menu.addItem(settingsItem)
+        Updates.shared.addItems(to:menu)
 
         let snapItem = NSMenuItem(title: "导出问题快照…", action: #selector(openSnapshotClicked), keyEquivalent: "")
         snapItem.target = self

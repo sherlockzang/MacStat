@@ -75,6 +75,11 @@ public final class OverviewViewController: NSViewController {
     private let quickStack = NSStackView()
     private var quickButtons: [QuickToggleID: NSButton] = [:]
 
+    var hasDetailState: Bool {
+        isViewLoaded && (diskExpanded || batteryExpanded || netExpanded || !diagRunButton.isEnabled ||
+            diagTargetPopup.indexOfSelectedItem > 0 || !diagResultLabel.stringValue.hasPrefix("默认不自动探测"))
+    }
+
     public override func loadView() {
         let scroll = NativeUI.scrolling(mainStack)
         buildAlertBanner()

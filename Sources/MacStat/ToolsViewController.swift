@@ -290,7 +290,9 @@ public final class ToolsViewController: NSViewController {
     @objc private func removeApp(_ item:NSMenuItem) { apps.remove(at:item.tag); rebuildGroups() }
     @objc private func addApp() { choose(nil) }
     @objc private func replaceApp(_ item:NSMenuItem) { choose(item.tag) }
+    private(set) var hasOpenPicker = false
     private func choose(_ index:Int?) {
+        hasOpenPicker = true
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.applicationBundle]
         panel.allowsMultipleSelection = index == nil
@@ -298,6 +300,7 @@ public final class ToolsViewController: NSViewController {
         panel.prompt = "选用"
         NSApp.activate()
         panel.begin { [weak self] result in
+            self?.hasOpenPicker = false
             guard let self, result == .OK else { return }
             var list = self.apps
             for url in panel.urls where !list.contains(url.path) {

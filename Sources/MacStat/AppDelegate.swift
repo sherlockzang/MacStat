@@ -24,6 +24,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.accessory)
 
         statusBar = StatusBarController()
+        Updates.shared.start()
         statusBar.onPopoverVisibilityChanged = { [weak self] open in
             guard let self else { return }
             self.isPopoverOpen = open

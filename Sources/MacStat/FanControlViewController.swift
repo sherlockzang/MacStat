@@ -116,6 +116,7 @@ public final class FanControlViewController: NSViewController, NSTableViewDataSo
     private let curvePreviewLabel = NSTextField(labelWithString: "")
 
     // Sensors (P0: zero truncation!)
+    var hasFilterState: Bool { isViewLoaded && (!searchField.stringValue.isEmpty || groupPopup.indexOfSelectedItem > 0) }
     private let searchField = NSSearchField()
     private let groupPopup = NSPopUpButton()
     private let sensorCountLabel = NSTextField(labelWithString: "")

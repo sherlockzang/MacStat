@@ -4,8 +4,11 @@ import MacStatCore
 @MainActor
 public final class StatusBarController: NSObject, NSPopoverDelegate {
     private let statusItem: NSStatusItem
-    private let popover = NSPopover()
-    public let popoverVC = PopoverViewController()
+    private var popover: NSPopover?
+    private var idleRelease: Task<Void,Never>?
+    private var lastDisplayKey: String?
+    private var lastSummary = ""
+    public private(set) var popoverVC = PopoverViewController()
 
     public var onPopoverVisibilityChanged: ((Bool) -> Void)?
     public var onQuickAutoFan: (() -> Void)?
@@ -17,12 +20,6 @@ public final class StatusBarController: NSObject, NSPopoverDelegate {
     public override init() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         super.init()
-
-        popover.behavior = .transient
-        popover.animates = true
-        popover.contentSize = NativeUI.panelSize
-        popover.contentViewController = popoverVC
-        popover.delegate = self
 
         if let button = statusItem.button {
             button.target = self
@@ -46,12 +43,13 @@ public final class StatusBarController: NSObject, NSPopoverDelegate {
         lastAlert = hasAlert
         guard let button = statusItem.button else { return }
 
-        let (img, _) = Self.renderImage(sample: sample, prefs: AppPreferences.shared, hasAlert: hasAlert)
-        button.attributedTitle = NSAttributedString(string: "")
-        button.title = ""
-        button.imagePosition = .imageOnly
-        button.image = img
-        button.setAccessibilityValue(accessibilitySummary(sample: sample, hasAlert: hasAlert))
+        let summary = accessibilitySummary(sample:sample,hasAlert:hasAlert)
+        if summary != lastSummary {
+            button.setAccessibilityValue(summary)
+            lastSummary = summary
+        }
+        let (img, _) = Self.renderImage(sample:sample,prefs:AppPreferences.shared,hasAlert:hasAlert,cache:self)
+        if button.image !== img { button.image = img }
     }
 
     public func refreshFromPreferences() {
@@ -73,7 +71,7 @@ public final class StatusBarController: NSObject, NSPopoverDelegate {
     public static func renderImage(
         sample: MenuBarSample,
         prefs: AppPreferences,
-        hasAlert: Bool
+        hasAlert: Bool, cache: StatusBarController? = nil
     ) -> (image: NSImage, width: CGFloat) {
         let showIconOnly = prefs.menuBarShowIconOnly
         let enabled = prefs.enabledMenuBarModules
@@ -81,7 +79,16 @@ public final class StatusBarController: NSObject, NSPopoverDelegate {
         let ordered = prefs.menuBarOrder.filter { enabled.contains($0) && ($0 != .fan || spinning) }
         let layout = prefs.menuBarLayoutMode
 
+        func cached(_ key:String) -> (NSImage,CGFloat)? {
+            guard let cache else { return nil }
+            if cache.lastDisplayKey == key, let image = cache.statusItem.button?.image {
+                return (image,image.size.width)
+            }
+            cache.lastDisplayKey = key
+            return nil
+        }
         if showIconOnly || ordered.isEmpty {
+            if let hit = cached(hasAlert ? "icon!" : "icon") { return hit }
             let w: CGFloat = hasAlert ? 30 : 22
             let size = NSSize(width: w, height: 22)
             let img = NSImage(size: size, flipped: false) { _ in
@@ -123,6 +130,8 @@ public final class StatusBarController: NSObject, NSPopoverDelegate {
             }
         }
 
+        let key = layout.rawValue + (hasAlert ? "!" : ".") + segments.map { $0.value + ":" + $0.tag }.joined(separator:"|")
+        if let hit = cached(key) { return hit }
         let maxWidth: CGFloat = 230
         let alertW: CGFloat = hasAlert ? 11 : 0
 
@@ -282,22 +291,53 @@ public final class StatusBarController: NSObject, NSPopoverDelegate {
         togglePopover(anchor: sender)
     }
 
+    // Keep user state and sampling independent of the popover's heavyweight window.
+    func preparePanel() -> NSPopover {
+        idleRelease?.cancel()
+        idleRelease = nil
+        if let popover { return popover }
+        let panel = NSPopover()
+        panel.behavior = .transient
+        panel.animates = true
+        panel.contentSize = NativeUI.panelSize
+        panel.contentViewController = popoverVC
+        panel.delegate = self
+        popover = panel
+        return panel
+    }
+
     private func togglePopover(anchor: NSStatusBarButton) {
-        if popover.isShown {
-            popover.performClose(nil)
+        let panel = preparePanel()
+        if panel.isShown {
+            panel.performClose(nil)
         } else {
-            popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .minY)
-            popover.contentViewController?.view.window?.makeKey()
+            panel.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .minY)
+            popoverVC.view.window?.makeKey()
             onPopoverVisibilityChanged?(true)
         }
     }
 
     func dismissForCleaning() {
-        if popover.isShown { popover.performClose(nil) }
+        if let popover, popover.isShown { popover.performClose(nil) }
     }
 
     public func popoverDidClose(_ notification: Notification) {
+        guard let closed = notification.object as? NSPopover, closed === popover else { return }
         onPopoverVisibilityChanged?(false)
+        idleRelease?.cancel()
+        idleRelease = Task { [weak self, weak closed] in
+            do { try await Task.sleep(for:.seconds(30)) } catch { return }
+            guard let self, let closed, self.popover === closed, !closed.isShown else { return }
+            closed.delegate = nil
+            closed.contentViewController = nil
+            self.popover = nil
+            self.popoverVC = self.popoverVC.compactForIdle()
+            DispatchQueue.main.asyncAfter(deadline:.now()+0.35) { [weak self] in
+                guard let self, self.popover == nil else { return }
+                _ = malloc_zone_pressure_relief(nil,0)
+            }
+            self.idleRelease = nil
+        }
     }
 
     private func showContextMenu(anchor: NSStatusBarButton) {
@@ -330,6 +370,7 @@ public final class StatusBarController: NSObject, NSPopoverDelegate {
         let settings = NSMenuItem(title: "设置…", action: #selector(settingsClicked), keyEquivalent: ",")
         settings.target = self
         menu.addItem(settings)
+        Updates.shared.addItems(to:menu)
         menu.addItem(.separator())
         let quit = NSMenuItem(title: "退出 MacStat", action: #selector(quitClicked), keyEquivalent: "q")
         quit.target = self
@@ -352,7 +393,7 @@ public final class StatusBarController: NSObject, NSPopoverDelegate {
     @objc private func openToolsTab() { openTab(.tools) }
 
     private func openTab(_ tab: PopoverTab) {
-        if let btn = statusItem.button, !popover.isShown { togglePopover(anchor: btn) }
+        if let btn = statusItem.button, popover?.isShown != true { togglePopover(anchor: btn) }
         popoverVC.selectTab(tab)
     }
 

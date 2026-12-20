@@ -1,8 +1,8 @@
 # MacStat
 
-轻量原生 macOS 菜单栏系统监控与风扇控制工具，基于 **Swift 6 + 纯 AppKit + C SMC (`CSMC`)** 构建，适配 **macOS Liquid Glass** 设计语言，空闲真实内存占用仅约 **18 MB**（`phys_footprint`）。
+轻量原生 macOS 菜单栏系统监控与风扇控制工具，基于 **Swift 6 + 纯 AppKit + C SMC (`CSMC`)** 构建，适配 **macOS Liquid Glass** 设计语言。
 
-A lightweight native macOS menu bar app for system monitoring, SMC sensors, fan control, trend diagnostics, and quick system utilities — built with **Swift 6 + pure AppKit + C SMC (`CSMC`)**, designed for **macOS Liquid Glass**, with an idle memory footprint around **18 MB**.
+A lightweight native macOS menu bar app for system monitoring, SMC sensors, fan control, trend diagnostics, and quick system utilities — built with **Swift 6 + pure AppKit + C SMC (`CSMC`)**, designed for **macOS Liquid Glass**.
 
 ---
 
@@ -27,15 +27,19 @@ A lightweight native macOS menu bar app for system monitoring, SMC sensors, fan 
 
 ## 下载与安装 / Download & Install
 
-1. 前往 [Releases](https://github.com/sherlockzang/MacStat/releases) 下载 `MacStat-1.3.3.dmg` 或 `MacStat-1.3.3.zip`（同时提供 `.sha256` 校验文件）。
+1. 前往 [Releases](https://github.com/sherlockzang/MacStat/releases) 下载 `MacStat-1.4.0.zip`（同时提供 `.sha256` 校验文件）。
 2. 将 `MacStat.app` 拖入 `/Applications`。
-3. 本应用目前使用 **ad-hoc 本地签名**（未进行 Apple 公证）。若通过浏览器下载后首次打开提示无法验证，可执行：
-   ```bash
-   xattr -cr /Applications/MacStat.app
-   ```
+3. 当前应用使用 ad-hoc 签名，未获得 Apple Developer ID 签名或公证。请核对来源与校验值。更新包和更新清单另用 EdDSA 签名。
 4. 运行要求：**Apple Silicon Mac**，**macOS 15.0+**（推荐 **macOS 26 / 27** 以获得完整 Liquid Glass 体验）。
 
 ---
+
+## 应用内更新与内存管理
+
+- 1.4.0 起可从菜单栏右键或面板「更多」选择「检查更新」。默认每天向 GitHub Releases 检查一次，可以在同一菜单关闭自动检查。由用户确认下载安装和重启。旧版需先手动升级一次。
+- 关闭面板 30 秒后释放弹窗窗口，保留页面状态和监控任务。短时间内重新打开会取消回收。菜单栏显示内容相同时复用原图。
+- 构建脚本下载 Sparkle 2.11.0 并核对 SHA-256。直接使用 swift build 的开发版本不含更新功能。
+- 发布者应递增两个版本号，运行构建脚本后执行 `bash Scripts/package-update.sh`，把生成的 ZIP、校验值及签名的 appcast.xml 一起发布为对应版本的最新正式 Release。签名工具使用钥匙串账户 `local.macstat.app`。分叉工程请更换更新源及公钥。
 
 ## 从源码构建 / Build from Source
 
@@ -73,7 +77,7 @@ bash Scripts/uninstall.sh
 
 ## 隐私与安全说明 / Privacy & Security
 
-- 所有监控数据、趋势历史与快照均仅保存在本地，不自动上传任何信息。
+- 监控数据、趋势历史与快照仅保存在本地。更新检查会访问 GitHub，不附带监控数据。
 - 网络诊断仅在你手动点击时执行，默认不进行后台探测。
 - 问题快照默认脱敏进程名、IP 地址与 DNS 服务器地址，导出前可预览并勾选字段。
 - `macstat-helper` 仅接受固定白名单指令，不执行任意 shell 命令。

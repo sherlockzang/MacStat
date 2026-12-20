@@ -8,6 +8,12 @@ final class SensorsViewController: NSViewController {
     private var duration = 0.0
     let keys = ["VD0R","VP0R","ID0R","IDBR","PPBR","PDTR","PSTR","PDBR"]
 
+    func continueSession(from previous:SensorsViewController) {
+        last = previous.last
+        duration = previous.duration
+        wattSeconds = previous.wattSeconds
+    }
+
     override func loadView() {
         let stack = NSStackView()
         view = NativeUI.scrolling(stack,gap:8)
