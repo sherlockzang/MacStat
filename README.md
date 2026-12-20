@@ -27,7 +27,7 @@ A lightweight native macOS menu bar app for system monitoring, SMC sensors, fan 
 
 ## 下载与安装 / Download & Install
 
-1. 前往 [Releases](https://github.com/sherlockzang/MacStat/releases) 下载 `MacStat-1.4.0.zip`（同时提供 `.sha256` 校验文件）。
+1. 前往 [Releases](https://github.com/sherlockzang/MacStat/releases) 下载 `MacStat-2.0.0.zip`（同时提供 `.sha256` 校验文件）。
 2. 将 `MacStat.app` 拖入 `/Applications`。
 3. 当前应用使用 ad-hoc 签名，未获得 Apple Developer ID 签名或公证。请核对来源与校验值。更新包和更新清单另用 EdDSA 签名。
 4. 运行要求：**Apple Silicon Mac**，**macOS 15.0+**（推荐 **macOS 26 / 27** 以获得完整 Liquid Glass 体验）。
