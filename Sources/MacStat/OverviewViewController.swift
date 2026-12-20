@@ -1,7 +1,7 @@
 import AppKit
 import MacStatCore
 
-public final class OverviewViewController: NSViewController {
+public final class OverviewViewController: NSViewController, NSMenuDelegate {
     public var onOpenFanTab: (() -> Void)?
     public var onRequestRefresh: (() -> Void)?
     public var onToggleStateChanged: (() -> Void)?
@@ -80,6 +80,61 @@ public final class OverviewViewController: NSViewController {
             diagTargetPopup.indexOfSelectedItem > 0 || !diagResultLabel.stringValue.hasPrefix("默认不自动探测"))
     }
 
+    private func attachCopyMenu(to view: NSView, tag: Int) {
+        let menu = NSMenu()
+        menu.delegate = self
+        menu.identifier = NSUserInterfaceItemIdentifier("overviewCopy.\(tag)")
+        view.menu = menu
+    }
+
+    public func menuNeedsUpdate(_ menu: NSMenu) {
+        guard let raw = menu.identifier?.rawValue,
+              raw.hasPrefix("overviewCopy."),
+              let tag = Int(raw.dropFirst("overviewCopy.".count)),
+              let snap = latestSnapshot else {
+            return
+        }
+        menu.removeAllItems()
+        let text: String
+        let label: String
+        switch tag {
+        case 0:
+            label = "复制 CPU 状态"
+            text = String(format: "%@ · %.0f%% · %@", snap.cpu.chipName, snap.cpu.userPercent + snap.cpu.systemPercent, MacStatFormat.temp(snap.cpu.temperature))
+        case 1:
+            label = "复制 GPU 状态"
+            text = String(format: "GPU %d 核 · %.0f%% (渲染 %.0f%% / Tiler %.0f%%)", snap.gpu.coreCount, snap.gpu.devicePercent, snap.gpu.rendererPercent, snap.gpu.tilerPercent)
+        case 2:
+            label = "复制内存状态"
+            text = "可用 \(MacStatFormat.ramGB(snap.ram.availableBytes)) / \(MacStatFormat.ramGB(snap.ram.totalBytes)) · 压力 \(snap.memoryPressure.title)"
+        case 3:
+            label = "复制磁盘状态"
+            let availG = Double(snap.disk.availableBytes) / 1_000_000_000
+            let totalG = Double(snap.disk.totalBytes) / 1_000_000_000
+            text = String(format: "%@ · 可用 %.0f / %.0f GB · %@", snap.disk.volumeName, availG, totalG, MacStatFormat.temp(snap.disk.temperature))
+        case 4:
+            label = "复制电池状态"
+            text = "电池 \(snap.battery.percent)% · \(snap.battery.statusDescription)"
+        case 5:
+            label = "复制风扇状态"
+            text = fanRPMLabel.stringValue.replacingOccurrences(of: "\n", with: " / ")
+        case 6:
+            label = "复制 IP 地址"
+            text = snap.network.ipAddress
+        default:
+            return
+        }
+        let item = menu.addItem(withTitle: label, action: #selector(copyCardText(_:)), keyEquivalent: "")
+        item.target = self
+        item.representedObject = text
+    }
+
+    @objc private func copyCardText(_ item: NSMenuItem) {
+        guard let text = item.representedObject as? String else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+
     public override func loadView() {
         let scroll = NativeUI.scrolling(mainStack)
         buildAlertBanner()
@@ -87,17 +142,30 @@ public final class OverviewViewController: NSViewController {
         alertBox.isHidden = true
 
         // CPU + GPU row
-        addFullWidth(makeTwoCol(buildCPUCard(), buildGPUCard()))
+        let cpuCard = buildCPUCard()
+        let gpuCard = buildGPUCard()
+        attachCopyMenu(to: cpuCard, tag: 0)
+        attachCopyMenu(to: gpuCard, tag: 1)
+        addFullWidth(makeTwoCol(cpuCard, gpuCard))
 
         // RAM + Disk row
-        addFullWidth(makeTwoCol(buildRAMCard(), buildDiskCard()))
+        let ramCard = buildRAMCard()
+        let diskCard = buildDiskCard()
+        attachCopyMenu(to: ramCard, tag: 2)
+        attachCopyMenu(to: diskCard, tag: 3)
+        addFullWidth(makeTwoCol(ramCard, diskCard))
 
         // Battery card
         buildBatteryCard()
+        attachCopyMenu(to: batteryCard, tag: 4)
         addFullWidth(batteryCard)
 
         // Fan + Network row
-        addFullWidth(makeTwoCol(buildFanCard(), buildNetCard()))
+        let fanCard = buildFanCard()
+        let netCard = buildNetCard()
+        attachCopyMenu(to: fanCard, tag: 5)
+        attachCopyMenu(to: netCard, tag: 6)
+        addFullWidth(makeTwoCol(fanCard, netCard))
 
         // Network detail expandable box (full width so DNS & diagnostics breathe!)
         buildNetDetailSection()
@@ -406,7 +474,8 @@ public final class OverviewViewController: NSViewController {
         fanModeLabel.font = .systemFont(ofSize: 11, weight: .medium)
         fanModeLabel.textColor = .secondaryLabelColor
         fanRPMLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
-        fanRPMLabel.lineBreakMode = .byTruncatingTail
+        fanRPMLabel.maximumNumberOfLines = 2
+        fanRPMLabel.cell?.wraps = true
         fanBasisLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
         fanBasisLabel.textColor = .secondaryLabelColor
 
@@ -482,6 +551,7 @@ public final class OverviewViewController: NSViewController {
         diagRunButton.title = "手动诊断"
         diagRunButton.bezelStyle = .push
         diagRunButton.controlSize = .small
+        NativeUI.applyCapsuleShape(diagRunButton)
         diagRunButton.target = self
         diagRunButton.action = #selector(runNetDiagnostic)
 
@@ -566,6 +636,11 @@ public final class OverviewViewController: NSViewController {
                     }
                     NativeUI.applyCapsuleShape(btn)
                     btn.setAccessibilityLabel(id.title)
+                    let qm = NSMenu()
+                    let unpin = qm.addItem(withTitle: "从状态页取消固定", action: #selector(unpinQuickAction(_:)), keyEquivalent: "")
+                    unpin.target = self
+                    unpin.representedObject = id.rawValue
+                    btn.menu = qm
                     quickButtons[id] = btn
                     row.addArrangedSubview(btn)
                 } else {
@@ -676,9 +751,11 @@ public final class OverviewViewController: NSViewController {
         let basis = AppPreferences.shared.fanPercentBasis
         fanModeLabel.stringValue = FanController.shared.mode.title
         if snapshot.fans.count >= 2 {
-            fanRPMLabel.stringValue = String(format: "左 %.0f · %.0f%%    右 %.0f · %.0f%%",
-                                             snapshot.fans[0].actualRPM, snapshot.fans[0].actualPercent(basis: basis),
-                                             snapshot.fans[1].actualRPM, snapshot.fans[1].actualPercent(basis: basis))
+            fanRPMLabel.stringValue = String(
+                format: "左 %.0f RPM · %.0f%%\n右 %.0f RPM · %.0f%%",
+                snapshot.fans[0].actualRPM, snapshot.fans[0].actualPercent(basis: basis),
+                snapshot.fans[1].actualRPM, snapshot.fans[1].actualPercent(basis: basis)
+            )
         } else if let f = snapshot.fans.first {
             fanRPMLabel.stringValue = String(format: "%.0f RPM (%.0f%%)", f.actualRPM, f.actualPercent(basis: basis))
         } else {
@@ -759,6 +836,15 @@ public final class OverviewViewController: NSViewController {
 
     @objc private func openFanClicked() { onOpenFanTab?() }
     @objc private func openQuickSettings() { onOpenQuickActionsSettings?() }
+
+    @objc private func unpinQuickAction(_ item: NSMenuItem) {
+        guard let raw = item.representedObject as? String,
+              let id = QuickToggleID(rawValue: raw) else { return }
+        var list = AppPreferences.shared.pinnedQuickToggles
+        list.removeAll { $0 == id }
+        AppPreferences.shared.pinnedQuickToggles = list
+        rebuildQuickActions()
+    }
 
     @objc private func quickActionClicked(_ sender: NSButton) {
         guard let raw = sender.identifier?.rawValue,

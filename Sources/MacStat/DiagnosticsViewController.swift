@@ -1,15 +1,31 @@
 import AppKit
 import MacStatCore
 
-public final class DiagnosticsViewController: NSViewController, NSTableViewDataSource, NSTableViewDelegate {
+public final class DiagnosticsViewController: NSViewController, NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate {
     public var onExportSnapshot: (() -> Void)?
 
     private let recordSwitch = NSSwitch()
     public let chartView = TimelineChartView()
-    private let selectedSummaryLabel = NSTextField(wrappingLabelWithString: "点击或拖动时间轴查看该时刻相关指标与高占用进程。")
+
+    // Selected point KPI header
+    private let timeLabel = NSTextField(labelWithString: "等待采样…")
+    private let pressureLabel = NSTextField(labelWithString: "")
+    private let kpiRow = NSStackView()
+    private let cpuValLabel = NSTextField(labelWithString: "—")
+    private let gpuValLabel = NSTextField(labelWithString: "—")
+    private let tempValLabel = NSTextField(labelWithString: "—")
+    private let fanValLabel = NSTextField(labelWithString: "—")
+
+    // Process list
+    private let sortSegment = NSSegmentedControl(labels: ["按 CPU", "按内存"], trackingMode: .selectOne, target: nil, action: nil)
+    private let emptyProcLabel = NSTextField(labelWithString: "暂无进程采样")
+    private let procScroll = NSScrollView()
     private let procTable = NSTableView()
-    private let alertLogLabel = NSTextField(wrappingLabelWithString: "暂无告警记录")
+    private var procTableHeight: NSLayoutConstraint!
     private var displayedProcs: [ProcessSample] = []
+
+    private let alertLogLabel = NSTextField(wrappingLabelWithString: "暂无告警记录")
+    private let rowHeight: CGFloat = 28
 
     public override func loadView() {
         let stack = NSStackView()
@@ -44,55 +60,115 @@ public final class DiagnosticsViewController: NSViewController, NSTableViewDataS
         stack.addArrangedSubview(legendRow)
         legendRow.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
 
-        // Interactive timeline chart
+        // Interactive timeline chart wrapped in native grouped card
+        let chartCard = NativeUI.makeCardBox()
+        chartView.translatesAutoresizingMaskIntoConstraints = false
         chartView.heightAnchor.constraint(equalToConstant: 148).isActive = true
         chartView.onSelectIndex = { [weak self] idx in
             self?.updateSelection(index: idx)
         }
-        stack.addArrangedSubview(chartView)
-        chartView.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        chartCard.body.addSubview(chartView)
+        do {
+            let cv = chartCard.body
+            NSLayoutConstraint.activate([
+                chartView.topAnchor.constraint(equalTo: cv.topAnchor),
+                chartView.bottomAnchor.constraint(equalTo: cv.bottomAnchor),
+                chartView.leadingAnchor.constraint(equalTo: cv.leadingAnchor),
+                chartView.trailingAnchor.constraint(equalTo: cv.trailingAnchor)
+            ])
+        }
+        stack.addArrangedSubview(chartCard)
+        chartCard.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
 
-        // Selected point details
+        // Selected point details (structured KPI + transparent App-icon list)
         let detailBox = NativeUI.makeCardBox()
-        selectedSummaryLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
-        selectedSummaryLabel.textColor = .labelColor
 
-        let noteLbl = NSTextField(labelWithString: "资源占用较高的进程")
-        noteLbl.font = .systemFont(ofSize: 11)
-        noteLbl.textColor = .secondaryLabelColor
+        timeLabel.font = .monospacedDigitSystemFont(ofSize: 13, weight: .semibold)
+        timeLabel.textColor = .labelColor
+        pressureLabel.font = .systemFont(ofSize: 11.5, weight: .semibold)
+        pressureLabel.isHidden = true
+        let headRow = NSStackView(views: [timeLabel, NSView(), pressureLabel])
+        headRow.orientation = .horizontal
+        headRow.alignment = .centerY
 
-        let scroll = NSScrollView()
-        scroll.hasVerticalScroller = true
-        scroll.borderType = .noBorder
-        scroll.drawsBackground = false
-        procTable.backgroundColor = .clear
-        scroll.heightAnchor.constraint(equalToConstant: 132).isActive = true
+        kpiRow.orientation = .horizontal
+        kpiRow.distribution = .fillEqually
+        kpiRow.alignment = .top
+        kpiRow.spacing = 8
+        kpiRow.addArrangedSubview(makeKPIColumn(title: "CPU", valueLabel: cpuValLabel))
+        kpiRow.addArrangedSubview(makeKPIColumn(title: "GPU", valueLabel: gpuValLabel))
+        kpiRow.addArrangedSubview(makeKPIColumn(title: "温度", valueLabel: tempValLabel))
+        kpiRow.addArrangedSubview(makeKPIColumn(title: "风扇", valueLabel: fanValLabel))
+
+        let sep = NSBox()
+        sep.boxType = .separator
+        sep.translatesAutoresizingMaskIntoConstraints = false
+
+        let procTitle = NSTextField(labelWithString: "高占用进程")
+        procTitle.font = .systemFont(ofSize: 11.5, weight: .semibold)
+        procTitle.textColor = .secondaryLabelColor
+
+        sortSegment.controlSize = .small
+        sortSegment.selectedSegment = 0
+        sortSegment.target = self
+        sortSegment.action = #selector(sortModeChanged)
+        NativeUI.applyCapsuleShape(sortSegment)
+
+        let procHeader = NSStackView(views: [procTitle, NSView(), sortSegment])
+        procHeader.orientation = .horizontal
+        procHeader.alignment = .centerY
+
+        emptyProcLabel.font = .systemFont(ofSize: 11.5)
+        emptyProcLabel.textColor = .secondaryLabelColor
+        emptyProcLabel.isHidden = true
+
+        procScroll.hasVerticalScroller = false
+        procScroll.borderType = .noBorder
+        procScroll.drawsBackground = false
+        procScroll.automaticallyAdjustsContentInsets = false
+        procTableHeight = procScroll.heightAnchor.constraint(equalToConstant: 0)
+        procTableHeight.isActive = true
 
         let nCol = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("pName"))
-        nCol.title = "进程"
-        nCol.width = 210
+        nCol.width = 230
+        nCol.minWidth = 140
         let cCol = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("pCPU"))
-        cCol.title = "CPU"
         cCol.width = 62
+        cCol.minWidth = 56
+        cCol.maxWidth = 70
         cCol.resizingMask = []
         let mCol = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("pMem"))
-        mCol.title = "内存"
-        mCol.width = 72
+        mCol.width = 68
+        mCol.minWidth = 60
+        mCol.maxWidth = 78
         mCol.resizingMask = []
+
         procTable.addTableColumn(nCol)
         procTable.addTableColumn(cCol)
         procTable.addTableColumn(mCol)
-        procTable.rowHeight = 24
-        procTable.usesAlternatingRowBackgroundColors = true
-        procTable.selectionHighlightStyle = .none
+        procTable.headerView = nil
+        procTable.backgroundColor = .clear
+        procTable.usesAlternatingRowBackgroundColors = false
+        procTable.gridStyleMask = .solidHorizontalGridLineMask
+        procTable.gridColor = .separatorColor
+        procTable.rowHeight = rowHeight
+        procTable.intercellSpacing = NSSize(width: 0, height: 0)
+        procTable.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
+        procTable.selectionHighlightStyle = .regular
+
+        let procMenu = NSMenu()
+        procMenu.delegate = self
+        procTable.menu = procMenu
         procTable.dataSource = self
         procTable.delegate = self
-        scroll.documentView = procTable
+        procScroll.documentView = procTable
 
-        let detailCol = NSStackView(views: [selectedSummaryLabel, noteLbl, scroll])
+        let detailCol = NSStackView(views: [headRow, kpiRow, sep, procHeader, emptyProcLabel, procScroll])
         detailCol.orientation = .vertical
         detailCol.alignment = .leading
-        detailCol.spacing = 4
+        detailCol.spacing = 8
+        detailCol.setCustomSpacing(10, after: kpiRow)
+        detailCol.setCustomSpacing(6, after: procHeader)
         detailCol.translatesAutoresizingMaskIntoConstraints = false
         detailBox.body.addSubview(detailCol)
         do {
@@ -102,7 +178,11 @@ public final class DiagnosticsViewController: NSViewController, NSTableViewDataS
                 detailCol.bottomAnchor.constraint(equalTo: cv.bottomAnchor),
                 detailCol.leadingAnchor.constraint(equalTo: cv.leadingAnchor),
                 detailCol.trailingAnchor.constraint(equalTo: cv.trailingAnchor),
-                scroll.widthAnchor.constraint(equalTo: detailCol.widthAnchor)
+                headRow.widthAnchor.constraint(equalTo: detailCol.widthAnchor),
+                kpiRow.widthAnchor.constraint(equalTo: detailCol.widthAnchor),
+                sep.widthAnchor.constraint(equalTo: detailCol.widthAnchor),
+                procHeader.widthAnchor.constraint(equalTo: detailCol.widthAnchor),
+                procScroll.widthAnchor.constraint(equalTo: detailCol.widthAnchor)
             ])
         }
         stack.addArrangedSubview(detailBox)
@@ -127,8 +207,19 @@ public final class DiagnosticsViewController: NSViewController, NSTableViewDataS
         }
         stack.addArrangedSubview(alertBox)
         alertBox.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+    }
 
-        selectedSummaryLabel.widthAnchor.constraint(equalTo: detailCol.widthAnchor).isActive = true
+    private func makeKPIColumn(title: String, valueLabel: NSTextField) -> NSStackView {
+        let cap = NSTextField(labelWithString: title)
+        cap.font = .systemFont(ofSize: 10.5, weight: .medium)
+        cap.textColor = .secondaryLabelColor
+        valueLabel.font = .monospacedDigitSystemFont(ofSize: 14, weight: .semibold)
+        valueLabel.textColor = .labelColor
+        let col = NSStackView(views: [cap, valueLabel])
+        col.orientation = .vertical
+        col.alignment = .leading
+        col.spacing = 2
+        return col
     }
 
     private func makeLegendCheck(_ title: String, color: NSColor, action: Selector, tag: Int) -> NSButton {
@@ -167,6 +258,11 @@ public final class DiagnosticsViewController: NSViewController, NSTableViewDataS
         }
     }
 
+    @objc private func sortModeChanged() {
+        sortDisplayedProcs()
+        procTable.reloadData()
+    }
+
     public func refresh() {
         recordSwitch.state = AppPreferences.shared.timelineHistoryEnabled ? .on : .off
         let pts = TimelineHistoryStore.shared.pointsSnapshot()
@@ -189,23 +285,101 @@ public final class DiagnosticsViewController: NSViewController, NSTableViewDataS
         }
     }
 
+    private let clockFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss"
+        return f
+    }()
+
     private func updateSelection(index: Int?) {
         let pts = chartView.points
         guard let i = index, i >= 0, i < pts.count else {
-            selectedSummaryLabel.stringValue = pts.isEmpty ? "等待采样。点击图表可查看对应时刻的数据。" : "点击或用左右方向键选择时间点。"
+            timeLabel.font = .systemFont(ofSize: 12, weight: .regular)
+            timeLabel.textColor = .secondaryLabelColor
+            timeLabel.stringValue = pts.isEmpty
+                ? "等待采样。点击图表可查看对应时刻的数据。"
+                : "点击图表或用左右方向键选择时间点。"
+            pressureLabel.isHidden = true
+            cpuValLabel.stringValue = "—"
+            gpuValLabel.stringValue = "—"
+            tempValLabel.stringValue = "—"
+            tempValLabel.textColor = .labelColor
+            fanValLabel.stringValue = "—"
             displayedProcs = []
-            procTable.reloadData()
+            reloadProcessList()
             return
         }
+
         let p = pts[i]
-        let tf = DateFormatter()
-        tf.dateFormat = "HH:mm:ss"
-        let pressureTxt = p.memoryPressure >= 4 ? "严重" : (p.memoryPressure >= 2 ? "偏高" : "正常")
-        selectedSummaryLabel.stringValue = String(format: "%@ · CPU %.0f%% · GPU %.0f%% · 温度 %@ · 风扇 %.0f%% · 压力 %@",
-                                                  tf.string(from: p.timestamp), p.cpuPercent, p.gpuPercent,
-                                                  MacStatFormat.temp(p.cpuTemp), p.fanPercent, pressureTxt)
+        timeLabel.font = .monospacedDigitSystemFont(ofSize: 13, weight: .semibold)
+        timeLabel.textColor = .labelColor
+        timeLabel.stringValue = clockFormatter.string(from: p.timestamp)
+
+        pressureLabel.isHidden = false
+        if p.memoryPressure >= 4 {
+            pressureLabel.stringValue = "内存压力 严重"
+            pressureLabel.textColor = .systemRed
+        } else if p.memoryPressure >= 2 {
+            pressureLabel.stringValue = "内存压力 偏高"
+            pressureLabel.textColor = .systemOrange
+        } else {
+            pressureLabel.stringValue = "内存压力 正常"
+            pressureLabel.textColor = .systemGreen
+        }
+
+        cpuValLabel.stringValue = String(format: "%.0f%%", p.cpuPercent)
+        gpuValLabel.stringValue = String(format: "%.0f%%", p.gpuPercent)
+        tempValLabel.stringValue = MacStatFormat.temp(p.cpuTemp)
+        tempValLabel.textColor = NativeUI.tempStatusColor(p.cpuTemp)
+        fanValLabel.stringValue = String(format: "%.0f%%", p.fanPercent)
+
         displayedProcs = p.topProcesses
+        sortDisplayedProcs()
+        reloadProcessList()
+    }
+
+    private func reloadProcessList() {
+        let isEmpty = displayedProcs.isEmpty
+        emptyProcLabel.isHidden = !isEmpty
+        procScroll.isHidden = isEmpty
+        procTableHeight.constant = isEmpty ? 0 : CGFloat(displayedProcs.count) * rowHeight
         procTable.reloadData()
+    }
+
+    private func sortDisplayedProcs() {
+        if sortSegment.selectedSegment == 1 {
+            displayedProcs.sort { $0.memoryMB > $1.memoryMB }
+        } else {
+            displayedProcs.sort {
+                if abs($0.cpuPercent - $1.cpuPercent) > 0.05 {
+                    return $0.cpuPercent > $1.cpuPercent
+                }
+                return $0.memoryMB > $1.memoryMB
+            }
+        }
+    }
+
+    public func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        let row = procTable.clickedRow
+        guard row >= 0, row < displayedProcs.count else { return }
+        let p = displayedProcs[row]
+        let copyName = menu.addItem(withTitle: "复制进程名", action: #selector(copyProcText(_:)), keyEquivalent: "")
+        copyName.target = self
+        copyName.representedObject = p.name
+        let copyPID = menu.addItem(withTitle: "复制 PID (\(p.pid))", action: #selector(copyProcText(_:)), keyEquivalent: "")
+        copyPID.target = self
+        copyPID.representedObject = "\(p.pid)"
+        menu.addItem(.separator())
+        let copySummary = menu.addItem(withTitle: "复制进程摘要", action: #selector(copyProcText(_:)), keyEquivalent: "")
+        copySummary.target = self
+        copySummary.representedObject = String(format: "%@ (PID %d) · CPU %.1f%% · %.0f MB", p.name, p.pid, p.cpuPercent, p.memoryMB)
+    }
+
+    @objc private func copyProcText(_ item: NSMenuItem) {
+        guard let text = item.representedObject as? String else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
     }
 
     public func numberOfRows(in tableView: NSTableView) -> Int {
@@ -216,22 +390,69 @@ public final class DiagnosticsViewController: NSViewController, NSTableViewDataS
         guard row < displayedProcs.count else { return nil }
         let p = displayedProcs[row]
         let cid = tableColumn?.identifier.rawValue ?? ""
-        let tf = NSTextField(labelWithString: "")
-        tf.lineBreakMode = cid == "pName" ? .byTruncatingMiddle : .byClipping
+
         if cid == "pName" {
-            tf.stringValue = p.name
-            tf.font = .systemFont(ofSize: 11)
-            tf.toolTip = "\(p.name) (PID \(p.pid))"
-        } else if cid == "pCPU" {
-            tf.stringValue = String(format: "%.1f%%", p.cpuPercent)
-            tf.alignment = .right
-            tf.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
-        } else {
-            tf.stringValue = String(format: "%.0f MB", p.memoryMB)
-            tf.alignment = .right
-            tf.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
-            tf.textColor = .secondaryLabelColor
+            let id = NSUserInterfaceItemIdentifier("pNameCell")
+            let cv = (tableView.makeView(withIdentifier: id, owner: self) as? NSTableCellView) ?? {
+                let cell = NSTableCellView()
+                cell.identifier = id
+                let iv = NSImageView()
+                iv.imageScaling = .scaleProportionallyDown
+                iv.translatesAutoresizingMaskIntoConstraints = false
+                let tf = NSTextField(labelWithString: "")
+                tf.lineBreakMode = .byTruncatingMiddle
+                tf.font = .systemFont(ofSize: 12)
+                tf.textColor = .labelColor
+                tf.translatesAutoresizingMaskIntoConstraints = false
+                cell.addSubview(iv)
+                cell.addSubview(tf)
+                cell.imageView = iv
+                cell.textField = tf
+                NSLayoutConstraint.activate([
+                    iv.leadingAnchor.constraint(equalTo: cell.leadingAnchor),
+                    iv.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+                    iv.widthAnchor.constraint(equalToConstant: 16),
+                    iv.heightAnchor.constraint(equalToConstant: 16),
+                    tf.leadingAnchor.constraint(equalTo: iv.trailingAnchor, constant: 7),
+                    tf.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -6),
+                    tf.centerYAnchor.constraint(equalTo: cell.centerYAnchor)
+                ])
+                return cell
+            }()
+            if let appIcon = NSRunningApplication(processIdentifier: p.pid)?.icon {
+                cv.imageView?.image = appIcon
+                cv.imageView?.contentTintColor = nil
+            } else {
+                cv.imageView?.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: nil)?
+                    .withSymbolConfiguration(.init(pointSize: 12, weight: .regular))
+                cv.imageView?.contentTintColor = .secondaryLabelColor
+            }
+            cv.textField?.stringValue = p.name
+            cv.textField?.toolTip = "\(p.name) (PID \(p.pid))"
+            return cv
         }
-        return tf
+
+        let isCPU = (cid == "pCPU")
+        let id = NSUserInterfaceItemIdentifier(isCPU ? "pCPUCell" : "pMemCell")
+        let cv = (tableView.makeView(withIdentifier: id, owner: self) as? NSTableCellView) ?? {
+            let cell = NSTableCellView()
+            cell.identifier = id
+            let tf = NSTextField(labelWithString: "")
+            tf.lineBreakMode = .byClipping
+            tf.alignment = .right
+            tf.font = .monospacedDigitSystemFont(ofSize: 11.5, weight: isCPU ? .medium : .regular)
+            tf.textColor = isCPU ? .labelColor : .secondaryLabelColor
+            tf.translatesAutoresizingMaskIntoConstraints = false
+            cell.addSubview(tf)
+            cell.textField = tf
+            NSLayoutConstraint.activate([
+                tf.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 2),
+                tf.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: isCPU ? -4 : 0),
+                tf.centerYAnchor.constraint(equalTo: cell.centerYAnchor)
+            ])
+            return cell
+        }()
+        cv.textField?.stringValue = isCPU ? String(format: "%.1f%%", p.cpuPercent) : String(format: "%.0f MB", p.memoryMB)
+        return cv
     }
 }

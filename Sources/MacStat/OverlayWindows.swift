@@ -44,20 +44,24 @@ public final class OverlayController {
                 screen: screen
             )
             win.backgroundColor = .black
+            win.appearance = NSAppearance(named: .darkAqua)
             win.level = .screenSaver
             win.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
             win.isReleasedWhenClosed = false
 
             let container = NSView(frame: NSRect(origin: .zero, size: screen.frame.size))
             let hint = NSTextField(labelWithString: "清洁屏幕模式 · 连按 3 次 ESC 或点击右上角退出")
-            hint.font = .systemFont(ofSize: 15, weight: .medium)
-            hint.textColor = NSColor.white.withAlphaComponent(0.45)
+            hint.font = .preferredFont(forTextStyle: .title3)
+            hint.textColor = .secondaryLabelColor
             hint.alignment = .center
             hint.translatesAutoresizingMaskIntoConstraints = false
             container.addSubview(hint)
 
             let exitBtn = NSButton(title: "退出", target: self, action: #selector(exitCleanScreenClicked))
-            exitBtn.bezelStyle = .rounded
+            exitBtn.bezelStyle = .push
+            if #available(macOS 26.0, *) {
+                exitBtn.borderShape = .capsule
+            }
             exitBtn.translatesAutoresizingMaskIntoConstraints = false
             container.addSubview(exitBtn)
 
@@ -267,8 +271,11 @@ public final class OverlayController {
         label.translatesAutoresizingMaskIntoConstraints = false
 
         let btn = NSButton(title: "解锁键盘", target: self, action: #selector(unlockKeyboardClicked))
-        btn.bezelStyle = .rounded
+        btn.bezelStyle = .push
         btn.controlSize = .large
+        if #available(macOS 26.0, *) {
+            btn.borderShape = .capsule
+        }
         btn.image = NSImage(systemSymbolName: "lock.open", accessibilityDescription: nil)
         btn.imagePosition = .imageLeading
         btn.keyEquivalent = "\r"

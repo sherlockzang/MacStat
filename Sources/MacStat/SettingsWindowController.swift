@@ -58,9 +58,17 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
         navigation.translatesAutoresizingMaskIntoConstraints = false
         navigation.target = self
         navigation.action = #selector(selectSection)
-        navigation.controlSize = .large
+        if #available(macOS 26.0, *) {
+            navigation.controlSize = .extraLarge
+            navigation.borderShape = .capsule
+        } else {
+            navigation.controlSize = .large
+        }
+        if #available(macOS 27.0, *) {
+            navigation.role = .tabs
+        }
         navigation.segmentDistribution = .fillEqually
-        NativeUI.applyCapsuleShape(navigation)
+        navigation.setAccessibilityLabel("设置分类")
         root.addSubview(navigation)
         root.addSubview(tabView)
         NSLayoutConstraint.activate([
@@ -153,39 +161,42 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
         stack.addArrangedSubview(previewBox)
         previewBox.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
 
-        // Preset + icon only + layout
+        // Preset + icon only + layout grouped card
         presetPopup.addItems(withTitles: ["选择预设…"] + MenuBarPreset.allCases.map(\.title))
         presetPopup.target = self
         presetPopup.action = #selector(presetSelected)
-        let r1 = NSStackView(views: [NSTextField(labelWithString: "预设方案"), presetPopup, NSView()])
+        let r1 = NSStackView(views: [NSTextField(labelWithString: "预设方案"), NSView(), presetPopup])
         r1.orientation = .horizontal
         r1.alignment = .centerY
-        stack.addArrangedSubview(r1)
 
         iconOnlySwitch.state = AppPreferences.shared.menuBarShowIconOnly ? .on : .off
         iconOnlySwitch.target = self
         iconOnlySwitch.action = #selector(iconOnlyToggled)
-        let r2 = NSStackView(views: [NSTextField(labelWithString: "仅显示图标"), iconOnlySwitch, NSView()])
+        let r2 = NSStackView(views: [NSTextField(labelWithString: "仅显示图标"), NSView(), iconOnlySwitch])
         r2.orientation = .horizontal
         r2.alignment = .centerY
-        stack.addArrangedSubview(r2)
 
         layoutSegment.selectedSegment = MenuBarLayoutMode.allCases.firstIndex(of: AppPreferences.shared.menuBarLayoutMode) ?? 0
         layoutSegment.target = self
         layoutSegment.action = #selector(layoutChanged)
-        let r3 = NSStackView(views: [NSTextField(labelWithString: "排列样式"), layoutSegment, NSView()])
+        NativeUI.applyCapsuleShape(layoutSegment)
+        let r3 = NSStackView(views: [NSTextField(labelWithString: "排列样式"), NSView(), layoutSegment])
         r3.orientation = .horizontal
         r3.alignment = .centerY
-        stack.addArrangedSubview(r3)
+
+        let optionsCard = makeGroupedCard(rows: [r1, r2, r3])
+        stack.addArrangedSubview(optionsCard)
+        optionsCard.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
 
         // Modules table with reorder buttons
         let scroll = NSScrollView()
         scroll.hasVerticalScroller = true
         scroll.borderType = .noBorder
         scroll.wantsLayer = true
-        scroll.layer?.cornerRadius = 12
+        scroll.layer?.cornerCurve = .continuous
+        scroll.layer?.cornerRadius = 10
         scroll.layer?.masksToBounds = true
-        scroll.heightAnchor.constraint(equalToConstant: 235).isActive = true
+        scroll.heightAnchor.constraint(equalToConstant: 215).isActive = true
 
         let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("mod"))
         col.width = 360
@@ -198,6 +209,8 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
 
         let upBtn = NSButton(title: "上移", target: self, action: #selector(moveModuleUp))
         let downBtn = NSButton(title: "下移", target: self, action: #selector(moveModuleDown))
+        NativeUI.applyCapsuleShape(upBtn)
+        NativeUI.applyCapsuleShape(downBtn)
         let btnCol = NSStackView(views: [upBtn, downBtn, NSView()])
         btnCol.orientation = .vertical
         btnCol.spacing = 6
@@ -291,7 +304,8 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
         scroll.hasVerticalScroller = true
         scroll.borderType = .noBorder
         scroll.wantsLayer = true
-        scroll.layer?.cornerRadius = 12
+        scroll.layer?.cornerCurve = .continuous
+        scroll.layer?.cornerRadius = 10
         scroll.layer?.masksToBounds = true
         scroll.heightAnchor.constraint(equalToConstant: 284).isActive = true
 
@@ -306,6 +320,8 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
 
         let upBtn = NSButton(title: "上移", target: self, action: #selector(movePinnedUp))
         let downBtn = NSButton(title: "下移", target: self, action: #selector(movePinnedDown))
+        NativeUI.applyCapsuleShape(upBtn)
+        NativeUI.applyCapsuleShape(downBtn)
         let btnCol = NSStackView(views: [upBtn, downBtn, NSView()])
         btnCol.orientation = .vertical
         btnCol.spacing = 6
@@ -318,6 +334,7 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
         row.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
 
         let resetBtn = NSButton(title: "恢复默认快捷项", target: self, action: #selector(resetPinned))
+        NativeUI.applyCapsuleShape(resetBtn)
         stack.addArrangedSubview(resetBtn)
 
         let note = NSTextField(wrappingLabelWithString: "清洁键盘和屏幕始终在面板顶部。其他未固定的功能可在“工具”中找到。")
@@ -393,7 +410,7 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
         ])
         hdr.orientation = .horizontal
         hdr.spacing = 8
-        stack.addArrangedSubview(hdr)
+        var alertRows: [NSView] = [hdr]
 
         for (kind, rule, unit) in specs {
             let sw = NSSwitch()
@@ -422,26 +439,36 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
             row.orientation = .horizontal
             row.alignment = .centerY
             row.spacing = 8
-            stack.addArrangedSubview(row)
+            alertRows.append(row)
             alertControls.append((kind, sw, thr, sus, cd))
         }
+
+        let alertsCard = makeGroupedCard(rows: alertRows)
+        stack.addArrangedSubview(alertsCard)
+        alertsCard.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
 
         let guide = NSTextField(labelWithString: "内存压力等级  2 为偏高，4 为严重。冷却期间不重复提醒。")
         guide.font = .systemFont(ofSize: 12)
         guide.textColor = .secondaryLabelColor
         stack.addArrangedSubview(guide)
         sysNotifSwitch.state = settings.systemNotificationsEnabled ? .on : .off
-        let notifRow = NSStackView(views: [sysNotifSwitch, NSTextField(labelWithString: "同时发送系统通知")])
+        let notifRow = NSStackView(views: [NSTextField(labelWithString: "同时发送系统通知"), NSView(), sysNotifSwitch])
         notifRow.orientation = .horizontal
         notifRow.alignment = .centerY
-        stack.addArrangedSubview(notifRow)
+        let notifCard = makeGroupedCard(rows: [notifRow])
+        stack.addArrangedSubview(notifCard)
+        notifCard.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
 
         let saveBtn = NSButton(title: "保存告警设置", target: self, action: #selector(saveAlerts))
         saveBtn.bezelStyle = .push
+        saveBtn.keyEquivalent = "\r"
+        NativeUI.applyCapsuleShape(saveBtn)
         let resetBtn = NSButton(title: "恢复默认值", target: self, action: #selector(resetAlerts))
-        let btns = NSStackView(views: [saveBtn, resetBtn])
+        NativeUI.applyCapsuleShape(resetBtn)
+        let btns = NSStackView(views: [resetBtn, NSView(), saveBtn])
         btns.orientation = .horizontal
         stack.addArrangedSubview(btns)
+        btns.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
 
         NSLayoutConstraint.activate([
             stack.topAnchor.constraint(equalTo: view.topAnchor, constant: 14),
@@ -506,56 +533,75 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
         stack.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(stack)
 
-        // Refresh interval
+        // Refresh interval + battery + timeline grouped card
         refreshPopup.addItems(withTitles: ["1 秒（流畅）", "2 秒（均衡）", "3 秒（省电）", "5 秒（极低开销）"])
         let curInterval = Int(AppPreferences.shared.refreshInterval)
         refreshPopup.selectItem(at: [1: 0, 2: 1, 3: 2, 5: 3][curInterval] ?? 0)
         refreshPopup.target = self
         refreshPopup.action = #selector(refreshIntervalChanged)
-        stack.addArrangedSubview(formRow("面板刷新间隔", refreshPopup))
 
         batteryThrottleSwitch.state = AppPreferences.shared.adaptiveBatteryThrottle ? .on : .off
         batteryThrottleSwitch.target = self
         batteryThrottleSwitch.action = #selector(batteryThrottleToggled)
-        stack.addArrangedSubview(formRow("使用电池时降低刷新频率", batteryThrottleSwitch))
-
-        // Fan percentage basis
-        basisPopup.addItems(withTitles: ["相对于最高转速", "相对于可调范围"])
-        basisPopup.selectItem(at: FanPercentBasis.allCases.firstIndex(of: AppPreferences.shared.fanPercentBasis) ?? 0)
-        basisPopup.target = self
-        basisPopup.action = #selector(basisChanged)
-        stack.addArrangedSubview(formRow("转速百分比基准", basisPopup))
-
-        basisExplainLabel.font = .systemFont(ofSize: 11)
-        basisExplainLabel.textColor = .secondaryLabelColor
-        basisExplainLabel.stringValue = NativeUI.fanExplanation(AppPreferences.shared.fanPercentBasis)
-        stack.addArrangedSubview(basisExplainLabel)
-
-        // Sleep & quit policies
-        sleepPolicyPopup.addItems(withTitles: FanSleepPolicy.allCases.map(\.title))
-        sleepPolicyPopup.selectItem(at: FanSleepPolicy.allCases.firstIndex(of: AppPreferences.shared.fanSleepPolicy) ?? 0)
-        sleepPolicyPopup.target = self
-        sleepPolicyPopup.action = #selector(sleepPolicyChanged)
-        stack.addArrangedSubview(formRow("睡眠与唤醒", sleepPolicyPopup))
-
-        restoreOnQuitSwitch.state = FanController.shared.restoreAutoOnQuit ? .on : .off
-        restoreOnQuitSwitch.target = self
-        restoreOnQuitSwitch.action = #selector(restoreQuitToggled)
-        stack.addArrangedSubview(formRow("退出时恢复自动调速", restoreOnQuitSwitch))
 
         timelineSwitch.state = AppPreferences.shared.timelineHistoryEnabled ? .on : .off
         timelineSwitch.target = self
         timelineSwitch.action = #selector(timelineToggled)
-        stack.addArrangedSubview(formRow("记录近 5 分钟趋势", timelineSwitch))
 
+        let samplingCard = makeGroupedCard(rows: [
+            formRow("面板刷新间隔", refreshPopup),
+            formRow("使用电池时降低刷新频率", batteryThrottleSwitch),
+            formRow("记录近 5 分钟趋势", timelineSwitch)
+        ])
+        stack.addArrangedSubview(samplingCard)
+        samplingCard.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+
+        // Fan percentage basis + sleep & quit policies grouped card
+        basisPopup.addItems(withTitles: ["相对于最高转速", "相对于可调范围"])
+        basisPopup.selectItem(at: FanPercentBasis.allCases.firstIndex(of: AppPreferences.shared.fanPercentBasis) ?? 0)
+        basisPopup.target = self
+        basisPopup.action = #selector(basisChanged)
+
+        basisExplainLabel.font = .systemFont(ofSize: 11)
+        basisExplainLabel.textColor = .secondaryLabelColor
+        basisExplainLabel.stringValue = NativeUI.fanExplanation(AppPreferences.shared.fanPercentBasis)
+
+        sleepPolicyPopup.addItems(withTitles: FanSleepPolicy.allCases.map(\.title))
+        sleepPolicyPopup.selectItem(at: FanSleepPolicy.allCases.firstIndex(of: AppPreferences.shared.fanSleepPolicy) ?? 0)
+        sleepPolicyPopup.target = self
+        sleepPolicyPopup.action = #selector(sleepPolicyChanged)
+
+        restoreOnQuitSwitch.state = FanController.shared.restoreAutoOnQuit ? .on : .off
+        restoreOnQuitSwitch.target = self
+        restoreOnQuitSwitch.action = #selector(restoreQuitToggled)
+
+        let fanCard = makeGroupedCard(rows: [
+            formRow("转速百分比基准", basisPopup),
+            formRow("睡眠与唤醒", sleepPolicyPopup),
+            formRow("退出时恢复自动调速", restoreOnQuitSwitch)
+        ])
+        stack.addArrangedSubview(fanCard)
+        fanCard.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        stack.addArrangedSubview(basisExplainLabel)
+
+        // System integration grouped card
         loginSwitch.state = (SMAppService.mainApp.status == .enabled) ? .on : .off
         loginSwitch.target = self
         loginSwitch.action = #selector(loginToggled)
-        stack.addArrangedSubview(formRow("登录时启动", loginSwitch))
 
-        // Helper status
+        NativeUI.applyCapsuleShape(helperActionButton)
         updateHelperRow()
-        stack.addArrangedSubview(NSStackView(views: [makeFixedLabel("风扇服务", width: 170, bold: false), helperStatusLabel, helperActionButton]))
+        let helperRow = NSStackView(views: [NSTextField(labelWithString: "风扇服务"), NSView(), helperStatusLabel, helperActionButton])
+        helperRow.orientation = .horizontal
+        helperRow.alignment = .centerY
+        helperRow.spacing = 8
+
+        let sysCard = makeGroupedCard(rows: [
+            formRow("登录时启动", loginSwitch),
+            helperRow
+        ])
+        stack.addArrangedSubview(sysCard)
+        sysCard.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
 
         selfMemLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
         selfMemLabel.textColor = .secondaryLabelColor
@@ -570,8 +616,37 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
         return view
     }
 
+    private func makeGroupedCard(rows: [NSView]) -> GroupSurface {
+        let card = GroupSurface(side: 14, vertical: 10)
+        let col = NSStackView()
+        col.orientation = .vertical
+        col.alignment = .leading
+        col.spacing = 8
+        col.translatesAutoresizingMaskIntoConstraints = false
+        for (idx, row) in rows.enumerated() {
+            if idx > 0 {
+                let sep = NSBox()
+                sep.boxType = .separator
+                sep.translatesAutoresizingMaskIntoConstraints = false
+                col.addArrangedSubview(sep)
+                sep.widthAnchor.constraint(equalTo: col.widthAnchor).isActive = true
+            }
+            row.translatesAutoresizingMaskIntoConstraints = false
+            col.addArrangedSubview(row)
+            row.widthAnchor.constraint(equalTo: col.widthAnchor).isActive = true
+        }
+        card.body.addSubview(col)
+        NSLayoutConstraint.activate([
+            col.topAnchor.constraint(equalTo: card.body.topAnchor),
+            col.bottomAnchor.constraint(equalTo: card.body.bottomAnchor),
+            col.leadingAnchor.constraint(equalTo: card.body.leadingAnchor),
+            col.trailingAnchor.constraint(equalTo: card.body.trailingAnchor)
+        ])
+        return card
+    }
+
     private func formRow(_ label: String, _ control: NSView) -> NSStackView {
-        let row = NSStackView(views: [makeFixedLabel(label, width: 170, bold: false), control, NSView()])
+        let row = NSStackView(views: [NSTextField(labelWithString: label), NSView(), control])
         row.orientation = .horizontal
         row.alignment = .centerY
         row.spacing = 8

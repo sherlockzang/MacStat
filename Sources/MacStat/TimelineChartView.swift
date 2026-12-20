@@ -93,11 +93,8 @@ public final class TimelineChartView: NSView {
         ctx.addPath(rounded)
         ctx.clip()
 
-        ctx.setFillColor(NSColor.labelColor.withAlphaComponent(0.05).cgColor)
-        ctx.fill(outer)
-
         // Horizontal grid lines at 25%, 50%, 75%
-        ctx.setStrokeColor(NSColor.labelColor.withAlphaComponent(0.12).cgColor)
+        ctx.setStrokeColor(NSColor.separatorColor.cgColor)
         ctx.setLineWidth(0.5)
         for frac in [0.25, 0.5, 0.75] {
             let y = outer.minY + outer.height * CGFloat(frac)
@@ -164,7 +161,7 @@ public final class TimelineChartView: NSView {
         // Selection cursor
         if let sel = selectedIndex, sel >= 0, sel < points.count {
             let x = outer.minX + CGFloat(sel) * stepX
-            ctx.setStrokeColor(NSColor.labelColor.withAlphaComponent(0.65).cgColor)
+            ctx.setStrokeColor(NSColor.labelColor.cgColor)
             ctx.setLineWidth(1.0)
             ctx.move(to: CGPoint(x: x, y: outer.minY))
             ctx.addLine(to: CGPoint(x: x, y: outer.maxY))

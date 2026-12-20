@@ -46,10 +46,7 @@ public final class SparklineView: NSView {
         ctx.addPath(wellPath)
         ctx.clip()
 
-        ctx.setFillColor(NSColor.labelColor.withAlphaComponent(0.025).cgColor)
-        ctx.fill(outer)
-
-        ctx.setStrokeColor(NSColor.labelColor.withAlphaComponent(0.12).cgColor)
+        ctx.setStrokeColor(NSColor.separatorColor.cgColor)
         ctx.setLineWidth(0.65)
         ctx.setLineDash(phase: 0, lengths: [2,3])
         ctx.move(to: CGPoint(x: outer.minX, y: outer.midY))

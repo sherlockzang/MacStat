@@ -11,14 +11,34 @@ public enum PopoverTab: Int {
 }
 
 public final class PopoverViewController: NSViewController {
-    private let keyboard = PanelButton()
-    private let display = PanelButton()
-    private var pages = [PageButton]()
+    private let keyboard = NSButton()
+    private let display = NSButton()
+    private let tabOrder: [PopoverTab] = [.status, .sensors, .cooling, .diagnostics, .tools]
+    private lazy var tabSegment: NSSegmentedControl = {
+        let seg = NSSegmentedControl(
+            labels: ["状态", "传感器", "散热", "诊断", "工具"],
+            trackingMode: .selectOne,
+            target: self,
+            action: #selector(tabChanged(_:))
+        )
+        seg.segmentDistribution = .fillEqually
+        if #available(macOS 26.0, *) {
+            seg.controlSize = .extraLarge
+            seg.borderShape = .capsule
+        } else {
+            seg.controlSize = .large
+        }
+        if #available(macOS 27.0, *) {
+            seg.role = .tabs
+        }
+        seg.setAccessibilityLabel("页面切换")
+        return seg
+    }()
     let sensorsVC = SensorsViewController()
     private let contentContainer = NSView()
     private let footerLabel = NSTextField(labelWithString: "运行 --")
-    private let settingsButton = PanelButton()
-    private let moreButton = PanelButton()
+    private let settingsButton = NSButton()
+    private let moreButton = NSButton()
 
     public let overviewVC = OverviewViewController()
     public let fanVC = FanControlViewController()
@@ -51,7 +71,26 @@ public final class PopoverViewController: NSViewController {
     }
 
     public override func loadView() {
-        let root = PanelBackground(frame: NSRect(origin: .zero, size: NativeUI.panelSize))
+        let root = PopoverRootView(frame: NSRect(origin: .zero, size: NativeUI.panelSize))
+        root.onKeyCommand = { [weak self] chars, flags in
+            guard let self else { return false }
+            if flags == .command {
+                switch chars {
+                case "1": self.selectTab(.status); return true
+                case "2": self.selectTab(.sensors); return true
+                case "3": self.selectTab(.cooling); return true
+                case "4": self.selectTab(.diagnostics); return true
+                case "5": self.selectTab(.tools); return true
+                case "r": self.onRefreshRequested?(); return true
+                case ",": self.onOpenSettings?(0); return true
+                default: break
+                }
+            } else if flags == [.command, .shift], chars == "e" {
+                self.onOpenSnapshot?()
+                return true
+            }
+            return false
+        }
         view = root
         preferredContentSize = NativeUI.panelSize
         // Establish the backing layer before the first switch, keeping chrome outside it.
@@ -59,17 +98,25 @@ public final class PopoverViewController: NSViewController {
         let logo = NativeUI.symbol("waveform.path.ecg", label: "MacStat", tint: .controlAccentColor, size: 17)
         let name = NSTextField(labelWithString: "MacStat")
         name.font = .systemFont(ofSize: 16, weight: .semibold)
+        let symbolConfig = NSImage.SymbolConfiguration(pointSize: 13.5, weight: .medium)
         for (button, id) in [(keyboard, QuickToggleID.cleanKeyboard), (display, .cleanScreen)] {
             button.setAccessibilityLabel(id.title)
             button.title = id.title
-            button.image = NSImage(systemSymbolName: id.symbolName, accessibilityDescription: nil)
+            button.image = NSImage(systemSymbolName: id.symbolName, accessibilityDescription: id.title)?
+                .withSymbolConfiguration(symbolConfig)
             button.imagePosition = .imageOnly
-            button.bezelStyle = .push
+            button.setButtonType(.pushOnPushOff)
+            button.bezelStyle = .accessoryBar
             button.controlSize = .regular
+            button.showsBorderOnlyWhileMouseInside = true
+            if #available(macOS 26.0, *) {
+                button.borderShape = .circle
+            }
+            button.widthAnchor.constraint(equalToConstant: 28).isActive = true
+            button.heightAnchor.constraint(equalToConstant: 28).isActive = true
             button.identifier = NSUserInterfaceItemIdentifier(id.rawValue)
             button.target = self
             button.action = #selector(clean(_:))
-            NativeUI.applyCapsuleShape(button)
         }
         keyboard.toolTip = "清洁键盘 · 暂停键盘输入，擦拭后用鼠标点“解锁键盘”"
         display.toolTip = "清洁屏幕 · 让屏幕变黑，连按三次 Esc 退出"
@@ -78,47 +125,31 @@ public final class PopoverViewController: NSViewController {
             (moreButton, "ellipsis.circle", "更多", #selector(showMoreMenu))
         ] {
             button.image = NSImage(systemSymbolName: icon, accessibilityDescription: label)?
-                .withSymbolConfiguration(.init(pointSize: 15, weight: .medium))
-            button.isBordered = false
+                .withSymbolConfiguration(symbolConfig)
             button.imagePosition = .imageOnly
+            button.setAccessibilityLabel(label)
+            button.bezelStyle = .accessoryBar
+            button.controlSize = .regular
+            button.showsBorderOnlyWhileMouseInside = true
+            if #available(macOS 26.0, *) {
+                button.borderShape = .circle
+            }
+            button.widthAnchor.constraint(equalToConstant: 28).isActive = true
+            button.heightAnchor.constraint(equalToConstant: 28).isActive = true
             button.toolTip = label
             button.target = self
             button.action = action
-            button.widthAnchor.constraint(equalToConstant: 26).isActive = true
-            button.heightAnchor.constraint(equalToConstant: 28).isActive = true
         }
-        keyboard.isBordered = false
-        display.isBordered = false
-        let utilities = NSStackView(views:[settingsButton,moreButton])
-        utilities.spacing = 3
-        utilities.alignment = .centerY
-        let toolbar = NSStackView(views: [logo, name, NSView(), NativeUI.glass(keyboard,height:34,width:34),
-            NativeUI.glass(display,height:34,width:34),NativeUI.glass(utilities,height:34,width:68,padding:3)])
+        let controlButtons = NSStackView(views: [keyboard, display, settingsButton, moreButton])
+        controlButtons.orientation = .horizontal
+        controlButtons.alignment = .centerY
+        controlButtons.spacing = 4
+        let toolbar = NSStackView(views: [logo, name, NSView(), controlButtons])
         toolbar.orientation = .horizontal
         toolbar.alignment = .centerY
-        toolbar.spacing = 7
-        let options: [(PopoverTab,String,String)] = [(.status,"状态","gauge.medium"),(.sensors,"传感器","waveform.path.ecg"),(.cooling,"散热","fan"),(.diagnostics,"诊断","stethoscope"),(.tools,"工具","square.grid.2x2")]
-        pages = options.map { tab,title,icon in
-            let b = PageButton()
-            b.setAccessibilityLabel(title)
-            b.title = title
-            b.font = .systemFont(ofSize:12,weight:.semibold)
-            b.image = NSImage(systemSymbolName:icon,accessibilityDescription:nil)
-            b.imagePosition = .imageLeading
-            b.isBordered = false
-            b.tag = tab.rawValue
-            b.target = self
-            b.action = #selector(tabChanged(_:))
-            return b
-        }
-        let rail = NSStackView(views:pages)
-        rail.alignment = .centerY
-        for page in pages { page.heightAnchor.constraint(equalToConstant:32).isActive = true }
-        rail.distribution = .fillEqually
-        rail.spacing = 1
-        let tabSegment = NativeUI.glass(rail,height:38,padding:3)
+        toolbar.spacing = 8
         footerLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
-        footerLabel.textColor = .labelColor
+        footerLabel.textColor = .secondaryLabelColor
         footerLabel.lineBreakMode = .byTruncatingTail
         let divider = NSBox()
         divider.boxType = .separator
@@ -166,7 +197,9 @@ public final class PopoverViewController: NSViewController {
             && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         if currentTab == .tools { toolsVC.finishEditing() }
         currentTab = tab
-        for page in pages { page.selected = page.tag == tab.rawValue }
+        if let idx = tabOrder.firstIndex(of: tab) {
+            tabSegment.selectedSegment = idx
+        }
 
         let target: NSView
         switch tab {
@@ -236,21 +269,29 @@ public final class PopoverViewController: NSViewController {
     }
 
     public func refreshAllToggleStates() {
-        keyboard.title = ToggleManager.shared.isCleanKeyboardActive ? "解锁键盘" : "清洁键盘"
-        display.title = ToggleManager.shared.isCleanScreenActive ? "退出清洁" : "清洁屏幕"
+        let kbActive = ToggleManager.shared.isCleanKeyboardActive
+        let scrActive = ToggleManager.shared.isCleanScreenActive
+        keyboard.title = kbActive ? "解锁键盘" : "清洁键盘"
+        display.title = scrActive ? "退出清洁" : "清洁屏幕"
         keyboard.imagePosition = .imageOnly
         display.imagePosition = .imageOnly
-        keyboard.selected = ToggleManager.shared.isCleanKeyboardActive
-        display.selected = ToggleManager.shared.isCleanScreenActive
-        for b in [keyboard,display] { b.setAccessibilityLabel(b.title) }
-        keyboard.toolTip = keyboard.selected ? "解锁键盘" : "清洁键盘 · 暂停键盘输入"
-        display.toolTip = display.selected ? "退出清洁" : "清洁屏幕 · 连按三次 Esc 退出"
+        keyboard.state = kbActive ? .on : .off
+        display.state = scrActive ? .on : .off
+        keyboard.showsBorderOnlyWhileMouseInside = !kbActive
+        display.showsBorderOnlyWhileMouseInside = !scrActive
+        keyboard.bezelColor = kbActive ? .controlAccentColor : nil
+        display.bezelColor = scrActive ? .controlAccentColor : nil
+        for b in [keyboard, display] { b.setAccessibilityLabel(b.title) }
+        keyboard.toolTip = kbActive ? "解锁键盘" : "清洁键盘 · 暂停键盘输入"
+        display.toolTip = scrActive ? "退出清洁" : "清洁屏幕 · 连按三次 Esc 退出"
         if overviewVC.isViewLoaded { overviewVC.refreshPinnedStates() }
         if currentTab == .tools { toolsVC.refreshStates() }
     }
 
-    @objc private func tabChanged(_ sender:NSButton) {
-        selectTab(PopoverTab(rawValue: sender.tag) ?? .status)
+    @objc private func tabChanged(_ sender: NSSegmentedControl) {
+        let idx = sender.selectedSegment
+        guard tabOrder.indices.contains(idx) else { return }
+        selectTab(tabOrder[idx])
     }
 
     @objc private func openSettingsClicked() {

@@ -97,7 +97,7 @@ private final class NativeFanRow: NSView {
     }
 }
 
-public final class FanControlViewController: NSViewController, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate {
+public final class FanControlViewController: NSViewController, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate, NSMenuDelegate {
     private let competeBanner = NativeUI.makeBannerBox(tint: .systemOrange)
     private let competeLabel = NSTextField(wrappingLabelWithString: "")
 
@@ -161,6 +161,7 @@ public final class FanControlViewController: NSViewController, NSTableViewDataSo
         modeStatusLabel.lineBreakMode = .byTruncatingTail
 
         modeSegment.controlSize = .regular
+        modeSegment.segmentDistribution = .fillEqually
         modeSegment.selectedSegment = FanController.shared.mode.rawValue
         modeSegment.target = self
         modeSegment.action = #selector(modeChanged)
@@ -168,7 +169,11 @@ public final class FanControlViewController: NSViewController, NSTableViewDataSo
 
         let autoBtn = NativeUI.makeSmallActionButton(title: "恢复自动", target: self, action: #selector(restoreAutoClicked))
 
-        let modeRow = NSStackView(views: [modeSegment, NSView(), autoBtn])
+        let headerRow = NSStackView(views: [modeStatusLabel, NSView(), autoBtn])
+        headerRow.orientation = .horizontal
+        headerRow.alignment = .centerY
+
+        let modeRow = NSStackView(views: [modeSegment])
         modeRow.orientation = .horizontal
         modeRow.alignment = .centerY
 
@@ -203,7 +208,7 @@ public final class FanControlViewController: NSViewController, NSTableViewDataSo
         let sep = NSBox()
         sep.boxType = .separator
 
-        let fanCol = NSStackView(views: [modeStatusLabel, modeRow, basisRow, r0, sep, r1])
+        let fanCol = NSStackView(views: [headerRow, modeRow, basisRow, r0, sep, r1])
         fanCol.orientation = .vertical
         fanCol.alignment = .leading
         fanCol.spacing = 6
@@ -216,7 +221,9 @@ public final class FanControlViewController: NSViewController, NSTableViewDataSo
                 fanCol.bottomAnchor.constraint(equalTo: cv.bottomAnchor),
                 fanCol.leadingAnchor.constraint(equalTo: cv.leadingAnchor),
                 fanCol.trailingAnchor.constraint(equalTo: cv.trailingAnchor),
+                headerRow.widthAnchor.constraint(equalTo: fanCol.widthAnchor),
                 modeRow.widthAnchor.constraint(equalTo: fanCol.widthAnchor),
+                modeSegment.widthAnchor.constraint(equalTo: modeRow.widthAnchor),
                 basisRow.widthAnchor.constraint(equalTo: fanCol.widthAnchor),
                 r0.widthAnchor.constraint(equalTo: fanCol.widthAnchor),
                 sep.widthAnchor.constraint(equalTo: fanCol.widthAnchor),
@@ -250,44 +257,53 @@ public final class FanControlViewController: NSViewController, NSTableViewDataSo
         filterRow.spacing = 6
         addFull(filterRow, to: topStack)
 
-        // Native sensors table (FIXED non-truncating value column!)
+        // Native sensors table (sortable headers, continuous corners, context menu)
         let scroll = NSScrollView()
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = false
         scroll.borderType = .noBorder
         scroll.wantsLayer = true
-        scroll.layer?.cornerRadius = 12
+        scroll.layer?.cornerCurve = .continuous
+        scroll.layer?.cornerRadius = 10
         scroll.layer?.masksToBounds = true
         scroll.drawsBackground = true
         scroll.translatesAutoresizingMaskIntoConstraints = false
         addFull(scroll, to: page)
 
         let favCol = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("fav"))
+        favCol.title = ""
         favCol.width = 24
         favCol.minWidth = 24
         favCol.maxWidth = 24
         favCol.resizingMask = []
 
         let nameCol = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("name"))
+        nameCol.title = "传感器"
         nameCol.width = 260
         nameCol.minWidth = 140
         nameCol.resizingMask = .autoresizingMask
+        nameCol.sortDescriptorPrototype = NSSortDescriptor(key: "label", ascending: true)
 
         let valCol = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("val"))
+        valCol.title = "温度"
+        valCol.headerCell.alignment = .right
         valCol.width = 86
         valCol.minWidth = 86
         valCol.maxWidth = 96
         valCol.resizingMask = []
+        valCol.sortDescriptorPrototype = NSSortDescriptor(key: "celsius", ascending: false)
 
         tableView.addTableColumn(favCol)
         tableView.addTableColumn(nameCol)
         tableView.addTableColumn(valCol)
-        tableView.headerView = nil
         tableView.style = .plain
         tableView.rowHeight = 27
         tableView.usesAlternatingRowBackgroundColors = true
         tableView.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
-        tableView.selectionHighlightStyle = .none
+        tableView.selectionHighlightStyle = .regular
+        let menu = NSMenu()
+        menu.delegate = self
+        tableView.menu = menu
         tableView.dataSource = self
         tableView.delegate = self
         scroll.documentView = tableView
@@ -526,18 +542,67 @@ public final class FanControlViewController: NSViewController, NSTableViewDataSo
             }
         }
 
-        // Favorites float to top while preserving relative category order
-        result.sort { a, b in
-            let fa = favs.contains(a.key)
-            let fb = favs.contains(b.key)
-            if fa != fb { return fa && !fb }
-            if a.categoryOrder != b.categoryOrder { return a.categoryOrder < b.categoryOrder }
-            return a.label.localizedStandardCompare(b.label) == .orderedAscending
+        // Favorites float to top, then honor user-selected column sort or default category order.
+        if let sd = tableView.sortDescriptors.first, let key = sd.key {
+            let asc = sd.ascending
+            result.sort { a, b in
+                let fa = favs.contains(a.key)
+                let fb = favs.contains(b.key)
+                if fa != fb { return fa && !fb }
+                if key == "celsius" {
+                    if a.celsius != b.celsius { return asc ? a.celsius < b.celsius : a.celsius > b.celsius }
+                    return a.label.localizedStandardCompare(b.label) == .orderedAscending
+                }
+                let cmp = a.label.localizedStandardCompare(b.label)
+                return asc ? (cmp == .orderedAscending) : (cmp == .orderedDescending)
+            }
+        } else {
+            result.sort { a, b in
+                let fa = favs.contains(a.key)
+                let fb = favs.contains(b.key)
+                if fa != fb { return fa && !fb }
+                if a.categoryOrder != b.categoryOrder { return a.categoryOrder < b.categoryOrder }
+                return a.label.localizedStandardCompare(b.label) == .orderedAscending
+            }
         }
 
         filteredSensors = result
         sensorCountLabel.stringValue = "\(filteredSensors.count) 项"
         tableView.reloadData()
+    }
+
+    public func tableView(_ tableView: NSTableView, sortDescriptorsDidChange oldDescriptors: [NSSortDescriptor]) {
+        applySensorFilter()
+    }
+
+    public func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        let row = tableView.clickedRow
+        guard row >= 0, row < filteredSensors.count else { return }
+        let s = filteredSensors[row]
+        let isFav = AppPreferences.shared.favoriteSensorKeys.contains(s.key)
+        let favItem = menu.addItem(withTitle: isFav ? "取消收藏" : "收藏", action: #selector(toggleFavFromMenu(_:)), keyEquivalent: "")
+        favItem.target = self
+        favItem.representedObject = s.key
+        menu.addItem(.separator())
+        let copyReadout = menu.addItem(withTitle: "复制传感器读数", action: #selector(copySensorFromMenu(_:)), keyEquivalent: "")
+        copyReadout.target = self
+        copyReadout.representedObject = "\(s.label) [\(s.key)]: \(MacStatFormat.temp(s.celsius))"
+        let copyKey = menu.addItem(withTitle: "复制 SMC 键 (\(s.key))", action: #selector(copySensorFromMenu(_:)), keyEquivalent: "")
+        copyKey.target = self
+        copyKey.representedObject = s.key
+    }
+
+    @objc private func toggleFavFromMenu(_ item: NSMenuItem) {
+        guard let key = item.representedObject as? String else { return }
+        AppPreferences.shared.toggleFavoriteSensor(key)
+        applySensorFilter()
+    }
+
+    @objc private func copySensorFromMenu(_ item: NSMenuItem) {
+        guard let text = item.representedObject as? String else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
     }
 
     public func update(fans: [FanReading], temps: [TempSensorReading], cpuTemp: Double?) {
@@ -610,35 +675,57 @@ public final class FanControlViewController: NSViewController, NSTableViewDataSo
 
         if colID == "val" {
             let id = NSUserInterfaceItemIdentifier("valCell")
-            let cell = (tableView.makeView(withIdentifier: id, owner: self) as? NSTextField) ?? {
+            let cell = (tableView.makeView(withIdentifier: id, owner: self) as? NSTableCellView) ?? {
+                let cv = NSTableCellView()
+                cv.identifier = id
                 let tf = NSTextField(labelWithString: "")
-                tf.identifier = id
                 tf.alignment = .right
                 tf.lineBreakMode = .byClipping // NEVER truncate °C!
                 tf.font = .monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
                 tf.setContentCompressionResistancePriority(.required, for: .horizontal)
                 tf.setContentHuggingPriority(.required, for: .horizontal)
-                return tf
+                tf.translatesAutoresizingMaskIntoConstraints = false
+                cv.addSubview(tf)
+                cv.textField = tf
+                NSLayoutConstraint.activate([
+                    tf.leadingAnchor.constraint(equalTo: cv.leadingAnchor, constant: 2),
+                    tf.trailingAnchor.constraint(equalTo: cv.trailingAnchor, constant: -4),
+                    tf.centerYAnchor.constraint(equalTo: cv.centerYAnchor)
+                ])
+                return cv
             }()
-            let tag = NativeUI.tempStatusTag(s.celsius)
-            cell.stringValue = tag == nil ? MacStatFormat.temp(s.celsius) : "▲ \(MacStatFormat.temp(s.celsius))"
-            cell.textColor = NativeUI.tempStatusColor(s.celsius)
-            cell.toolTip = "\(s.label) [\(s.key)]: \(MacStatFormat.temp(s.celsius))"
+            if let tf = cell.textField {
+                let tag = NativeUI.tempStatusTag(s.celsius)
+                tf.stringValue = tag == nil ? MacStatFormat.temp(s.celsius) : "▲ \(MacStatFormat.temp(s.celsius))"
+                tf.textColor = NativeUI.tempStatusColor(s.celsius)
+                tf.toolTip = "\(s.label) [\(s.key)]: \(MacStatFormat.temp(s.celsius))"
+            }
             return cell
         }
 
         let id = NSUserInterfaceItemIdentifier("nameCell")
-        let cell = (tableView.makeView(withIdentifier: id, owner: self) as? NSTextField) ?? {
+        let cell = (tableView.makeView(withIdentifier: id, owner: self) as? NSTableCellView) ?? {
+            let cv = NSTableCellView()
+            cv.identifier = id
             let tf = NSTextField(labelWithString: "")
-            tf.identifier = id
             tf.alignment = .left
             tf.lineBreakMode = .byTruncatingMiddle
             tf.font = .systemFont(ofSize: 11.5)
             tf.textColor = .labelColor
-            return tf
+            tf.translatesAutoresizingMaskIntoConstraints = false
+            cv.addSubview(tf)
+            cv.textField = tf
+            NSLayoutConstraint.activate([
+                tf.leadingAnchor.constraint(equalTo: cv.leadingAnchor, constant: 2),
+                tf.trailingAnchor.constraint(equalTo: cv.trailingAnchor, constant: -4),
+                tf.centerYAnchor.constraint(equalTo: cv.centerYAnchor)
+            ])
+            return cv
         }()
-        cell.stringValue = s.label
-        cell.toolTip = "\(s.label) (SMC: \(s.key))"
+        if let tf = cell.textField {
+            tf.stringValue = s.label
+            tf.toolTip = "\(s.label) (SMC: \(s.key))"
+        }
         return cell
     }
 

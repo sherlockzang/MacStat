@@ -1,40 +1,77 @@
 import AppKit
 import MacStatCore
 
-// The inset content view propagates its intrinsic height into the document.
-// NSBox's frame-managed content view cannot reliably do that in a scroll view.
+// Use a native NSBox purely as the background sibling behind `body` so AppKit
+// draws the authentic macOS grouped card surface while `body` propagates its
+// intrinsic Auto Layout height cleanly inside NSScrollView.
 final class GroupSurface: NSView {
     let body = NSView()
+    private let bgBox = NSBox()
     private let tint: NSColor?
+
     init(tint: NSColor? = nil, side: CGFloat = 14, vertical: CGFloat = 11) {
         self.tint = tint
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
+
+        bgBox.titlePosition = .noTitle
+        bgBox.contentViewMargins = .zero
+        bgBox.translatesAutoresizingMaskIntoConstraints = false
+        bgBox.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        bgBox.setContentHuggingPriority(.defaultLow, for: .vertical)
+        bgBox.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        bgBox.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
+        addSubview(bgBox)
+
         body.translatesAutoresizingMaskIntoConstraints = false
         addSubview(body)
+
         NSLayoutConstraint.activate([
+            bgBox.leadingAnchor.constraint(equalTo: leadingAnchor),
+            bgBox.trailingAnchor.constraint(equalTo: trailingAnchor),
+            bgBox.topAnchor.constraint(equalTo: topAnchor),
+            bgBox.bottomAnchor.constraint(equalTo: bottomAnchor),
             body.leadingAnchor.constraint(equalTo: leadingAnchor, constant: side),
             body.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -side),
             body.topAnchor.constraint(equalTo: topAnchor, constant: vertical),
             body.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -vertical)
         ])
+
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self,
+            selector: #selector(accessibilityChanged),
+            name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+            object: nil
+        )
+        updateSurfaceStyle()
     }
+
     required init?(coder: NSCoder) { nil }
+
+    deinit {
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
+    }
+
+    @objc private func accessibilityChanged() {
+        updateSurfaceStyle()
+    }
+
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        needsDisplay = true
+        updateSurfaceStyle()
     }
-    override func draw(_ dirtyRect: NSRect) {
-        let high = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
-        let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
-        let path = NSBezierPath(roundedRect: rect, xRadius: 15, yRadius: 15)
-        let fill = tint?.withAlphaComponent(0.10) ?? NSColor.white.withAlphaComponent(dark ? 0.065 : 0.60)
-        fill.setFill()
-        path.fill()
-        (high ? NSColor.secondaryLabelColor : (tint ?? NSColor.labelColor).withAlphaComponent(tint == nil ? 0.085 : 0.24)).setStroke()
-        path.lineWidth = high ? 1 : 0.6
-        path.stroke()
+
+    private func updateSurfaceStyle() {
+        if let tint {
+            let highContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+            bgBox.boxType = .custom
+            bgBox.cornerRadius = 12
+            bgBox.fillColor = tint.withAlphaComponent(0.14)
+            bgBox.borderColor = highContrast ? tint : tint.withAlphaComponent(0.32)
+            bgBox.borderWidth = highContrast ? 1.0 : 0.75
+        } else {
+            bgBox.boxType = .primary
+        }
     }
 }
 
@@ -45,6 +82,7 @@ extension NativeUI {
     static var panelSize: NSSize {
         NSSize(width: 464, height: min(668, (NSScreen.main?.visibleFrame.height ?? 800) - 40))
     }
+
     static func scrolling(_ stack: NSStackView, inset: CGFloat = 16, gap: CGFloat = 10, bottom: CGFloat = 16) -> NSScrollView {
         let scroll = NSScrollView(frame: NSRect(origin: .zero, size: panelSize))
         scroll.contentView = TopClip()
@@ -80,6 +118,7 @@ extension NativeUI {
         v.contentTintColor = tint
         return v
     }
+
     static func tint(_ id: QuickToggleID) -> NSColor {
         switch id {
         case .lowPower: return .systemGreen
@@ -99,6 +138,7 @@ extension NativeUI {
         case .adjustableRange: return "最低可调转速显示为 0%，最高转速显示为 100%。0% 不代表风扇停转。"
         }
     }
+
     static func fanCaption(_ basis: FanPercentBasis) -> String {
         basis == .ofMax ? "占最高转速的比例" : "在可调范围内的比例"
     }

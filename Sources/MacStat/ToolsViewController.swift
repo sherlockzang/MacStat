@@ -3,7 +3,6 @@ import MacStatCore
 import UniformTypeIdentifiers
 
 final class ToolTile: NSButton, NSDraggingSource {
-    override var allowsVibrancy: Bool { false }
     var move: ((Int,Int) -> Void)?
     private static let dragType = NSPasteboard.PasteboardType("local.macstat.tile")
     private var hover = false { didSet { needsDisplay = true } }
@@ -72,17 +71,15 @@ final class ToolTile: NSButton, NSDraggingSource {
         let raised = hover && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         let center = NSPoint(x: bounds.midX, y: isFlipped ? 26 : bounds.height-26)
         if dragTarget {
-            NativeUI.selectedBlue.setStroke()
-            let path = NSBezierPath(roundedRect:bounds.insetBy(dx:2,dy:2),xRadius:14,yRadius:14)
+            NSColor.controlAccentColor.setStroke()
+            let path = NSBezierPath(roundedRect:bounds.insetBy(dx:2,dy:2),xRadius:12,yRadius:12)
             path.lineWidth = 2
             path.stroke()
         }
         let radius:CGFloat = raised ? 26 : 24
         let circle = NSRect(x: center.x-radius, y: center.y-radius, width: radius*2, height: radius*2)
         if !appIcon || isHighlighted || hover {
-            let dark = effectiveAppearance.bestMatch(from:[.darkAqua,.aqua]) == .darkAqua
-            let neutral = NSColor(white:dark ? 0.24 : 0.86,alpha:0.84)
-            let fill: NSColor = active ? NativeUI.selectedBlue : (hover ? NSColor(white:dark ? 0.31 : 0.78,alpha:1) : neutral)
+            let fill: NSColor = active ? .controlAccentColor : (hover ? .tertiaryLabelColor : .quaternaryLabelColor)
             fill.setFill()
             NSBezierPath(ovalIn: circle).fill()
         }
@@ -201,7 +198,7 @@ public final class ToolsViewController: NSViewController {
     private static func privacyIcon() -> NSImage {
         let icon = NSImage(size:NSSize(width:44,height:44))
         icon.lockFocus()
-        NSColor(srgbRed:0.25,green:0.32,blue:0.44,alpha:1).setFill()
+        NSColor.systemBlue.setFill()
         NSBezierPath(roundedRect:NSRect(x:4,y:4,width:36,height:36),xRadius:9,yRadius:9).fill()
         let shield = NSImage(systemSymbolName:"lock.shield.fill",accessibilityDescription:nil)?.withSymbolConfiguration(.init(paletteColors:[.white]))
         shield?.draw(in:NSRect(x:13,y:11,width:18,height:22))
@@ -244,6 +241,12 @@ public final class ToolsViewController: NSViewController {
                 b.tag = order.firstIndex(of:id) ?? 0
                 b.enableSorting { [weak self] in self?.reorder(app:false,from:$0,to:$1) }
             }
+            let pinned = AppPreferences.shared.pinnedQuickToggles.contains(id)
+            let tm = NSMenu()
+            let pinItem = tm.addItem(withTitle: pinned ? "从状态页取消固定" : "固定到状态页", action: #selector(togglePin(_:)), keyEquivalent: "")
+            pinItem.target = self
+            pinItem.representedObject = id.rawValue
+            b.menu = tm
             buttons[id] = b
             return b
         }
@@ -272,6 +275,17 @@ public final class ToolsViewController: NSViewController {
             return
         }
         m.perform(id) { [weak self] in self?.refreshStates(); self?.onToggleStateChanged?() }
+    }
+    @objc private func togglePin(_ item: NSMenuItem) {
+        guard let raw = item.representedObject as? String, let id = QuickToggleID(rawValue: raw) else { return }
+        var list = AppPreferences.shared.pinnedQuickToggles
+        if let idx = list.firstIndex(of: id) {
+            list.remove(at: idx)
+        } else {
+            list.append(id)
+        }
+        AppPreferences.shared.pinnedQuickToggles = list
+        rebuildGroups()
     }
     @objc private func appClick(_ b:NSButton) {
         guard apps.indices.contains(b.tag) else { return }

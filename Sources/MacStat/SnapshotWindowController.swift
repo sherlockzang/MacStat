@@ -72,9 +72,21 @@ public final class SnapshotWindowController: NSWindowController, NSWindowDelegat
         let r2 = NSStackView(views: [cbNetwork, cbSensors, cbAlerts])
         r1.spacing = 12
         r2.spacing = 12
-        stack.addArrangedSubview(r1)
-        stack.addArrangedSubview(r2)
-        stack.addArrangedSubview(cbRedact)
+        let cbCard = GroupSurface(side: 14, vertical: 10)
+        let cbCol = NSStackView(views: [r1, r2, cbRedact])
+        cbCol.orientation = .vertical
+        cbCol.alignment = .leading
+        cbCol.spacing = 8
+        cbCol.translatesAutoresizingMaskIntoConstraints = false
+        cbCard.body.addSubview(cbCol)
+        NSLayoutConstraint.activate([
+            cbCol.topAnchor.constraint(equalTo: cbCard.body.topAnchor),
+            cbCol.bottomAnchor.constraint(equalTo: cbCard.body.bottomAnchor),
+            cbCol.leadingAnchor.constraint(equalTo: cbCard.body.leadingAnchor),
+            cbCol.trailingAnchor.constraint(equalTo: cbCard.body.trailingAnchor)
+        ])
+        stack.addArrangedSubview(cbCard)
+        cbCard.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
 
         let scroll = NSScrollView()
         scroll.hasVerticalScroller = true
@@ -89,8 +101,12 @@ public final class SnapshotWindowController: NSWindowController, NSWindowDelegat
 
         let mdBtn = NSButton(title: "导出 Markdown…", target: self, action: #selector(exportMD))
         mdBtn.bezelStyle = .push
+        mdBtn.keyEquivalent = "\r"
+        NativeUI.applyCapsuleShape(mdBtn)
         let jsonBtn = NSButton(title: "导出 JSON…", target: self, action: #selector(exportJSON))
+        NativeUI.applyCapsuleShape(jsonBtn)
         let pngBtn = NSButton(title: "仅导出趋势图 PNG…", target: self, action: #selector(exportPNG))
+        NativeUI.applyCapsuleShape(pngBtn)
         let btns = NSStackView(views: [NSView(), pngBtn, jsonBtn, mdBtn])
         btns.orientation = .horizontal
         btns.spacing = 8
