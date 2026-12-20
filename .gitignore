@@ -1,0 +1,9 @@
+.build/
+.swiftpm/
+dist/
+*.dmg
+*.zip
+*.sha256
+*.xcuserstate
+.DS_Store
+Resources/icon-preview.png
