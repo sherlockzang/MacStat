@@ -132,11 +132,19 @@ public struct AlertSettings: Codable, Sendable, Equatable {
     public var fanZeroAtHighTemp: AlertRuleConfig
     public var systemNotificationsEnabled: Bool
 
+    /// Defaults tuned against the all-core CPU average (every CPU core sensor), measured on an
+    /// M5 Pro MacBook Pro (15-core CPU, 24 GB, 1 TB): idle average ~47 °C, hottest core ~50 °C,
+    /// fans never stop at idle (minimum ~2,300 RPM).
     public static let `default` = AlertSettings(
-        highTemp: AlertRuleConfig(enabled: true, threshold: 88, sustainedSeconds: 30, cooldownSeconds: 180),
-        memoryPressure: AlertRuleConfig(enabled: true, threshold: 2, sustainedSeconds: 30, cooldownSeconds: 180),
-        lowDiskGB: AlertRuleConfig(enabled: true, threshold: 20, sustainedSeconds: 60, cooldownSeconds: 600),
-        fanZeroAtHighTemp: AlertRuleConfig(enabled: true, threshold: 75, sustainedSeconds: 20, cooldownSeconds: 180),
+        // Average ≥ 92 °C for a minute: the hottest cores are then in Apple silicon's throttling range;
+        // short compile/export spikes are ignored. Repeat at most every 10 minutes.
+        highTemp: AlertRuleConfig(enabled: true, threshold: 92, sustainedSeconds: 60, cooldownSeconds: 600),
+        // "Warning" pressure that lasts two minutes, not the brief spikes of launching a large app.
+        memoryPressure: AlertRuleConfig(enabled: true, threshold: 2, sustainedSeconds: 120, cooldownSeconds: 1800),
+        // 50 GB keeps room for macOS updates and swap; disk space changes slowly, so remind every 6 hours.
+        lowDiskGB: AlertRuleConfig(enabled: true, threshold: 50, sustainedSeconds: 60, cooldownSeconds: 21_600),
+        // These fans keep turning at idle, so 0 RPM with a warm CPU means a stalled or failed fan.
+        fanZeroAtHighTemp: AlertRuleConfig(enabled: true, threshold: 60, sustainedSeconds: 15, cooldownSeconds: 600),
         systemNotificationsEnabled: false
     )
 }
@@ -157,6 +165,7 @@ public final class AppPreferences: @unchecked Sendable {
         static let favoriteSensors = "macstat.prefs.favoriteSensorKeys"
         static let fanBasis = "macstat.prefs.fanPercentBasis"
         static let fanSleepPolicy = "macstat.prefs.fanSleepPolicy"
+        static let fanWatchdog = "macstat.prefs.fanWatchdogEnabled"
         static let refreshInterval = "macstat.prefs.refreshInterval"
         static let adaptiveBattery = "macstat.prefs.adaptiveBatteryThrottle"
         static let timelineEnabled = "macstat.prefs.timelineHistoryEnabled"
@@ -292,6 +301,16 @@ public final class AppPreferences: @unchecked Sendable {
         }
         set {
             defaults.set(newValue.rawValue, forKey: Keys.fanSleepPolicy)
+            notify()
+        }
+    }
+
+    /// When on, the helper daemon restores automatic fan control if MacStat stops sending
+    /// heartbeats (crash or force quit) while fans are under manual, max or curve control.
+    public var fanWatchdogEnabled: Bool {
+        get { defaults.object(forKey: Keys.fanWatchdog) as? Bool ?? true }
+        set {
+            defaults.set(newValue, forKey: Keys.fanWatchdog)
             notify()
         }
     }

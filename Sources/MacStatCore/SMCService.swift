@@ -77,6 +77,13 @@ public struct TempSensorReading: Sendable, Equatable, Identifiable {
     public let categoryOrder: Int
     public let celsius: Double
 
+    /// Keys of readings MacStat derives itself (not SMC keys).
+    public static let cpuAverageKey = "avg.cpu"
+    public static let gpuAverageKey = "avg.gpu"
+
+    /// True for derived rows such as "CPU 平均": they have no SMC key and must not feed group statistics.
+    public var isComputed: Bool { key.hasPrefix("avg.") }
+
     public init(key: String, label: String, group: SensorGroup, categoryOrder: Int, celsius: Double) {
         self.key = key
         self.label = label
@@ -182,6 +189,8 @@ public final class SMCService: @unchecked Sendable {
     private var conn: io_connect_t = 0
     private var fanCount: Int = 0
     private var fanModeKeys: [UInt32] = []
+    /// Per-fan FourCC keys (actual, min, max, target), computed once instead of on every read.
+    private var fanKeys: [(ac: UInt32, mn: UInt32, mx: UInt32, tg: UInt32)] = []
     private var discoveredSensors: [DiscoveredSensor] = []
     private var cpuKeys: [UInt32] = []
     private var nandKeys: [UInt32] = []
@@ -245,6 +254,11 @@ public final class SMCService: @unchecked Sendable {
             return SMCValueCodec.fourCC("F\(idx)Md")
         }
 
+        fanKeys = (0..<fanCount).map { idx in
+            (SMCValueCodec.fourCC("F\(idx)Ac"), SMCValueCodec.fourCC("F\(idx)Mn"),
+             SMCValueCodec.fourCC("F\(idx)Mx"), SMCValueCodec.fourCC("F\(idx)Tg"))
+        }
+
         discoverTemperatureSensors()
     }
 
@@ -298,54 +312,57 @@ public final class SMCService: @unchecked Sendable {
             if ks.hasPrefix("TB") && ks.hasSuffix("T") {
                 batteryIdx += 1
                 if batteryIdx <= 2 {
-                    let label = batteryIdx == 1 ? "Battery" : "Battery \(batteryIdx)"
+                    let label = batteryIdx == 1 ? "电池" : "电池 \(batteryIdx)"
                     sensors.append(DiscoveredSensor(key: k, keyString: ks, label: label, group: .core, categoryOrder: 0, isCPU: false, isNAND: false))
                 }
             } else if ks == "TW0P" {
-                sensors.append(DiscoveredSensor(key: k, keyString: ks, label: "Airport Wi-Fi", group: .core, categoryOrder: 1, isCPU: false, isNAND: false))
+                sensors.append(DiscoveredSensor(key: k, keyString: ks, label: "Wi-Fi 模块", group: .core, categoryOrder: 1, isCPU: false, isNAND: false))
             } else if ks == "TH0a" || ks == "TH0b" || ks == "TH0x" {
                 nandIdx += 1
-                let label = nandIdx == 1 ? "NAND" : "NAND \(nandIdx)"
+                let label = nandIdx == 1 ? "固态硬盘" : "固态硬盘 \(nandIdx)"
                 sensors.append(DiscoveredSensor(key: k, keyString: ks, label: label, group: .core, categoryOrder: 2, isCPU: false, isNAND: true))
             } else if ks == "Ts0P" || ks == "Ts1P" {
                 let idx = ks == "Ts0P" ? 1 : 2
-                sensors.append(DiscoveredSensor(key: k, keyString: ks, label: "Palm Rest \(idx)", group: .chassis, categoryOrder: 7, isCPU: false, isNAND: false))
+                sensors.append(DiscoveredSensor(key: k, keyString: ks, label: "掌托 \(idx)", group: .chassis, categoryOrder: 10, isCPU: false, isNAND: false))
             } else if ks.hasPrefix("Ts") {
                 superIdx += 1
                 if superIdx <= 12 {
-                    sensors.append(DiscoveredSensor(key: k, keyString: ks, label: "CPU super core \(superIdx)", group: .cpu, categoryOrder: 3, isCPU: true, isNAND: false))
+                    sensors.append(DiscoveredSensor(key: k, keyString: ks, label: "CPU 超级核心 \(superIdx)", group: .cpu, categoryOrder: 4, isCPU: true, isNAND: false))
                 }
             } else if ks.hasPrefix("Tp") {
                 perfIdx += 1
                 if perfIdx <= 16 {
-                    sensors.append(DiscoveredSensor(key: k, keyString: ks, label: "CPU performance core \(perfIdx)", group: .cpu, categoryOrder: 4, isCPU: true, isNAND: false))
+                    sensors.append(DiscoveredSensor(key: k, keyString: ks, label: "CPU 性能核心 \(perfIdx)", group: .cpu, categoryOrder: 5, isCPU: true, isNAND: false))
                 }
             } else if ks.hasPrefix("Tg") {
                 gpuIdx += 1
                 if gpuIdx <= 12 {
-                    sensors.append(DiscoveredSensor(key: k, keyString: ks, label: "GPU core \(gpuIdx)", group: .gpu, categoryOrder: 5, isCPU: false, isNAND: false))
+                    sensors.append(DiscoveredSensor(key: k, keyString: ks, label: "GPU 核心 \(gpuIdx)", group: .gpu, categoryOrder: 7, isCPU: false, isNAND: false))
                 }
             } else if ks == "TaLP" {
-                sensors.append(DiscoveredSensor(key: k, keyString: ks, label: "Airflow Left", group: .chassis, categoryOrder: 6, isCPU: false, isNAND: false))
+                sensors.append(DiscoveredSensor(key: k, keyString: ks, label: "左侧风道", group: .chassis, categoryOrder: 8, isCPU: false, isNAND: false))
             } else if ks == "TaRF" {
-                sensors.append(DiscoveredSensor(key: k, keyString: ks, label: "Airflow Right", group: .chassis, categoryOrder: 6, isCPU: false, isNAND: false))
+                sensors.append(DiscoveredSensor(key: k, keyString: ks, label: "右侧风道", group: .chassis, categoryOrder: 9, isCPU: false, isNAND: false))
             }
         }
 
-        let filtered = sensors.filter { !($0.isNAND && $0.label != "NAND") }
+        let firstNANDKey = sensors.first(where: \.isNAND)?.key
+        let filtered = sensors.filter { !$0.isNAND || $0.key == firstNANDKey }
         discoveredSensors = filtered.sorted {
             if $0.categoryOrder != $1.categoryOrder { return $0.categoryOrder < $1.categoryOrder }
             return $0.label.localizedStandardCompare($1.label) == .orderedAscending
         }
 
-        cpuKeys = sensors.filter(\.isCPU).prefix(8).map(\.key)
+        // Every CPU core sensor, the same set behind the "CPU 平均" row. (Taking only the first 8 picked
+        // performance cores alone, since their keys sort first, and read ~5 °C hotter than the true average.)
+        cpuKeys = sensors.filter(\.isCPU).map(\.key)
         nandKeys = sensors.filter(\.isNAND).prefix(1).map(\.key)
 
         if cpuKeys.isEmpty {
             let fallback = rawTemps.filter { $0.0.hasPrefix("Tm") || $0.0.hasPrefix("TC") }.prefix(6)
             cpuKeys = fallback.map { $0.1 }
             for (idx, item) in fallback.enumerated() {
-                discoveredSensors.append(DiscoveredSensor(key: item.1, keyString: item.0, label: "CPU core \(idx + 1)", group: .cpu, categoryOrder: 3, isCPU: true, isNAND: false))
+                discoveredSensors.append(DiscoveredSensor(key: item.1, keyString: item.0, label: "CPU 核心 \(idx + 1)", group: .cpu, categoryOrder: 4, isCPU: true, isNAND: false))
             }
         }
     }
@@ -354,7 +371,8 @@ public final class SMCService: @unchecked Sendable {
         queue.sync {
             ensureInitialized()
             let fans = readFansUnlocked()
-            let cpuTemps = cpuKeys.compactMap { readNumber(key: $0) }.filter { $0 > 15 && $0 < 115 }
+            // Same plausibility range as readAllTemperatures(), so this equals the list's "CPU 平均".
+            let cpuTemps = cpuKeys.compactMap { readNumber(key: $0) }.filter { $0 > 10 && $0 < 120 }
             let cpuAvg: Double? = cpuTemps.isEmpty ? nil : (cpuTemps.reduce(0, +) / Double(cpuTemps.count))
             let nandTemp = nandKeys.compactMap { readNumber(key: $0) }.first { $0 > 10 && $0 < 100 }
             return SMCQuickSummary(cpuTemp: cpuAvg, nandTemp: nandTemp, fans: fans)
@@ -373,10 +391,11 @@ public final class SMCService: @unchecked Sendable {
         var list: [FanReading] = []
         list.reserveCapacity(fanCount)
         for idx in 0..<fanCount {
-            let ac = readNumber(key: SMCValueCodec.fourCC("F\(idx)Ac")) ?? 0
-            let mn = readNumber(key: SMCValueCodec.fourCC("F\(idx)Mn")) ?? 1200
-            let mx = readNumber(key: SMCValueCodec.fourCC("F\(idx)Mx")) ?? 7000
-            let tg = readNumber(key: SMCValueCodec.fourCC("F\(idx)Tg")) ?? 0
+            let keys = fanKeys[idx]
+            let ac = readNumber(key: keys.ac) ?? 0
+            let mn = readNumber(key: keys.mn) ?? 1200
+            let mx = readNumber(key: keys.mx) ?? 7000
+            let tg = readNumber(key: keys.tg) ?? 0
             let md = Int(readNumber(key: fanModeKeys[idx]) ?? 0)
             list.append(FanReading(index: idx, actualRPM: max(0, ac), minRPM: mn, maxRPM: max(mn + 1, mx), targetRPM: max(0, tg), isManual: md != 0))
         }
@@ -393,8 +412,18 @@ public final class SMCService: @unchecked Sendable {
                     out.append(TempSensorReading(key: sensor.keyString, label: sensor.label, group: sensor.group, categoryOrder: sensor.categoryOrder, celsius: val))
                 }
             }
+            Self.insertAverage(into: &out, group: .cpu, key: TempSensorReading.cpuAverageKey, label: "CPU 平均", order: 3)
+            Self.insertAverage(into: &out, group: .gpu, key: TempSensorReading.gpuAverageKey, label: "GPU 平均", order: 6)
             return out
         }
+    }
+
+    /// Adds a derived "平均" row just before the first reading of `group` (nothing if the group is empty).
+    static func insertAverage(into readings: inout [TempSensorReading], group: SensorGroup, key: String, label: String, order: Int) {
+        let values = readings.filter { $0.group == group && !$0.isComputed }.map(\.celsius)
+        guard !values.isEmpty, let index = readings.firstIndex(where: { $0.group == group }) else { return }
+        let average = values.reduce(0, +) / Double(values.count)
+        readings.insert(TempSensorReading(key: key, label: label, group: group, categoryOrder: order, celsius: average), at: index)
     }
 
     public func electricalReadings(_ keys: [String]) -> [String: Double] {

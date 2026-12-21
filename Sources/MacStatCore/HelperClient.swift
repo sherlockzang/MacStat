@@ -7,6 +7,11 @@ public enum HelperCommand: Sendable, Equatable {
     case lowPower(Bool)
     case disableSleep(Bool)
     case purge
+    /// Watchdog lease (daemon only): if no new lease arrives within `seconds`, the daemon restores
+    /// automatic fan control. 0 cancels the lease. Lets fans recover when the app crashes or is killed.
+    case lease(seconds: Int)
+
+    public static let leaseRange = 0...600
 
     public var wireString: String {
         switch self {
@@ -20,6 +25,8 @@ public enum HelperCommand: Sendable, Equatable {
             return "disablesleep \(enabled ? 1 : 0)"
         case .purge:
             return "purge"
+        case let .lease(seconds):
+            return "lease \(seconds)"
         }
     }
 
@@ -48,6 +55,9 @@ public enum HelperCommand: Sendable, Equatable {
         case "purge":
             guard parts.count == 1 else { return nil }
             return .purge
+        case "lease":
+            guard parts.count == 2, let v = Int(parts[1]), leaseRange.contains(v) else { return nil }
+            return .lease(seconds: v)
         default:
             return nil
         }
@@ -123,6 +133,13 @@ public final class HelperClient: @unchecked Sendable {
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { return false }
         defer { close(fd) }
+
+        var tv = timeval(tv_sec: 3, tv_usec: 0)
+        let tvLen = socklen_t(MemoryLayout<timeval>.size)
+        _ = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, tvLen)
+        _ = setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, tvLen)
+        var one: Int32 = 1
+        _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
 
         var addr = sockaddr_un()
         addr.sun_family = sa_family_t(AF_UNIX)

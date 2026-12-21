@@ -79,8 +79,10 @@ final class TopDocument: NSView { override var isFlipped: Bool { true } }
 final class TopClip: NSClipView { override var isFlipped: Bool { true } }
 
 extension NativeUI {
+    /// 680 pt lets the status page's default layout (two quick-action rows, no alert banner) fit
+    /// without a 10 pt scroll range; longer content (more pinned actions, an alert) still scrolls.
     static var panelSize: NSSize {
-        NSSize(width: 464, height: min(668, (NSScreen.main?.visibleFrame.height ?? 800) - 40))
+        NSSize(width: 464, height: min(680, (NSScreen.main?.visibleFrame.height ?? 800) - 40))
     }
 
     static func scrolling(_ stack: NSStackView, inset: CGFloat = 16, gap: CGFloat = 10, bottom: CGFloat = 16) -> NSScrollView {

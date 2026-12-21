@@ -131,6 +131,7 @@ public final class MetricsCollector: @unchecked Sendable {
     private var cachedGPUName: String = "Apple GPU"
     private var cachedGPUCores: Int = 0
     private var cachedTotalRAM: UInt64 = 0
+    private var cachedPageSize: UInt64 = 0
 
     public var cpuUserHistory = RingBuffer<Double>(capacity: 48, repeating: 0)
     public var cpuSysHistory = RingBuffer<Double>(capacity: 48, repeating: 0)
@@ -145,6 +146,9 @@ public final class MetricsCollector: @unchecked Sendable {
         if sysctlbyname("hw.memsize", &mem, &sz, nil, 0) == 0 {
             cachedTotalRAM = mem
         }
+        var pageSize: vm_size_t = 0
+        host_page_size(mach_host_self(), &pageSize)
+        cachedPageSize = UInt64(pageSize)
         let gpuStatic = Self.readGPUStaticInfo()
         cachedGPUName = gpuStatic.name ?? cachedChipName
         cachedGPUCores = gpuStatic.cores
@@ -432,19 +436,17 @@ public final class MetricsCollector: @unchecked Sendable {
         let total = cachedTotalRAM
         var stats = vm_statistics64()
         var count = mach_msg_type_number_t(MemoryLayout<vm_statistics64_data_t>.size / MemoryLayout<integer_t>.size)
-        var pageSize: vm_size_t = 0
-        host_page_size(mach_host_self(), &pageSize)
 
         let kr = withUnsafeMutablePointer(to: &stats) {
             $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
                 host_statistics64(mach_host_self(), HOST_VM_INFO64, $0, &count)
             }
         }
-        guard kr == KERN_SUCCESS, total > 0 else {
+        guard kr == KERN_SUCCESS, total > 0, cachedPageSize > 0 else {
             return RAMMetrics(availableBytes: 0, totalBytes: total, usedBytes: total, usedFraction: 0)
         }
 
-        let ps = UInt64(pageSize)
+        let ps = cachedPageSize
         let appPages = UInt64(stats.internal_page_count) - min(UInt64(stats.internal_page_count), UInt64(stats.purgeable_count))
         let wired = UInt64(stats.wire_count)
         let compressed = UInt64(stats.compressor_page_count)

@@ -75,7 +75,7 @@ final class SensorsViewController: NSViewController {
             values[key]?.stringValue = data[key].map{ String(format:format,$0) } ?? "—"
         }
         for g in [SensorGroup.cpu,.gpu] {
-            let readings = temps.filter{$0.group == g}.map(\.celsius)
+            let readings = temps.filter{$0.group == g && !$0.isComputed}.map(\.celsius)
             values[g == .cpu ? "cpu":"gpu"]?.stringValue = readings.max().map {
                 String(format:"%.1f °C  /  %.1f °C", readings.reduce(0,+)/Double(readings.count),$0)
             } ?? "—"

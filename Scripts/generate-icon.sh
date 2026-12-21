@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Generates Resources/AppIcon.icns: a light Liquid Glass tile with a blue→cyan heartbeat line,
+# matching the waveform symbol in the menu bar panel's header.
+
 PROJECT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 OUT_DIR="$PROJECT_DIR/Resources"
 mkdir -p "$OUT_DIR"
@@ -18,197 +21,148 @@ import CoreGraphics
 let iconsetPath = CommandLine.arguments[1]
 let previewPath = CommandLine.arguments[2]
 
-func drawTurbine(ctx: CGContext, center: CGPoint, radius: CGFloat) {
-    let colorSpace = CGColorSpaceCreateDeviceRGB()
+let canvas: CGFloat = 1024
+let colorSpace = CGColorSpaceCreateDeviceRGB()
+// macOS icon grid: an 824 pt tile centred on the 1024 canvas leaves room for the drop shadow.
+let tile = CGRect(x: 100, y: 100, width: 824, height: 824)
 
-    // Subtle dark recessed ring behind turbine
+func rgb(_ hex: UInt32, _ alpha: CGFloat = 1) -> CGColor {
+    CGColor(red: CGFloat((hex >> 16) & 0xFF) / 255,
+            green: CGFloat((hex >> 8) & 0xFF) / 255,
+            blue: CGFloat(hex & 0xFF) / 255,
+            alpha: alpha)
+}
+
+func gradient(_ colors: [CGColor]) -> CGGradient {
+    CGGradient(colorsSpace: colorSpace, colors: colors as CFArray, locations: nil)!
+}
+
+/// Continuous-corner tile (superellipse), the shape of macOS app icons.
+func squircle(_ r: CGRect) -> CGPath {
+    let path = CGMutablePath()
+    let exponent: CGFloat = 5
+    let steps = 720
+    let a = r.width / 2, b = r.height / 2
+    for i in 0...steps {
+        let t = CGFloat(i) / CGFloat(steps) * 2 * .pi
+        let c = cos(t), s = sin(t)
+        let point = CGPoint(x: r.midX + a * copysign(pow(abs(c), 2 / exponent), c),
+                            y: r.midY + b * copysign(pow(abs(s), 2 / exponent), s))
+        if i == 0 { path.move(to: point) } else { path.addLine(to: point) }
+    }
+    path.closeSubpath()
+    return path
+}
+
+func drawIcon(in ctx: CGContext) {
+    let shape = squircle(tile)
+
+    // Drop shadow under the tile.
     ctx.saveGState()
-    ctx.setFillColor(CGColor(red: 0.04, green: 0.06, blue: 0.11, alpha: 0.65))
-    ctx.addEllipse(in: CGRect(x: center.x - radius * 1.04, y: center.y - radius * 1.04, width: radius * 2.08, height: radius * 2.08))
+    ctx.setShadow(offset: CGSize(width: 0, height: -14), blur: 34, color: rgb(0x000000, 0.28))
+    ctx.addPath(shape)
+    ctx.setFillColor(rgb(0xFFFFFF))
     ctx.fillPath()
     ctx.restoreGState()
 
-    // 6 crisp bright-white curved turbine blades
-    let bladeCount = 6
-    for i in 0..<bladeCount {
-        let angle = CGFloat(i) * (2.0 * .pi / CGFloat(bladeCount))
-        ctx.saveGState()
-        ctx.translateBy(x: center.x, y: center.y)
-        ctx.rotate(by: angle)
-
-        let blade = CGMutablePath()
-        let innerR = radius * 0.24
-        let outerR = radius * 0.90
-        blade.move(to: CGPoint(x: innerR, y: -radius * 0.06))
-        blade.addCurve(
-            to: CGPoint(x: outerR * 0.72, y: outerR * 0.62),
-            control1: CGPoint(x: radius * 0.42, y: radius * 0.08),
-            control2: CGPoint(x: radius * 0.72, y: radius * 0.34)
-        )
-        blade.addArc(
-            center: .zero,
-            radius: outerR,
-            startAngle: atan2(outerR * 0.62, outerR * 0.72),
-            endAngle: atan2(outerR * 0.62, outerR * 0.72) + 0.46,
-            clockwise: false
-        )
-        blade.addCurve(
-            to: CGPoint(x: innerR * cos(0.75), y: innerR * sin(0.75)),
-            control1: CGPoint(x: radius * 0.38, y: radius * 0.76),
-            control2: CGPoint(x: radius * 0.14, y: radius * 0.46)
-        )
-        blade.closeSubpath()
-
-        ctx.addPath(blade)
-        let bColors = [
-            CGColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.98),
-            CGColor(red: 0.80, green: 0.90, blue: 1.0, alpha: 0.90)
-        ] as CFArray
-        ctx.saveGState()
-        ctx.clip()
-        if let grad = CGGradient(colorsSpace: colorSpace, colors: bColors, locations: [0, 1]) {
-            ctx.drawLinearGradient(
-                grad,
-                start: CGPoint(x: innerR, y: 0),
-                end: CGPoint(x: outerR * 0.7, y: outerR * 0.8),
-                options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]
-            )
-        }
-        ctx.restoreGState()
-        ctx.restoreGState()
-    }
-
-    // Metallic center hub ring + glowing dot
-    let hubR = radius * 0.25
     ctx.saveGState()
-    ctx.setFillColor(CGColor(red: 0.10, green: 0.15, blue: 0.24, alpha: 1.0))
-    ctx.addEllipse(in: CGRect(x: center.x - hubR, y: center.y - hubR, width: hubR * 2, height: hubR * 2))
-    ctx.fillPath()
-    ctx.setStrokeColor(CGColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.92))
-    ctx.setLineWidth(max(1, radius * 0.08))
-    ctx.addEllipse(in: CGRect(x: center.x - hubR * 0.88, y: center.y - hubR * 0.88, width: hubR * 1.76, height: hubR * 1.76))
+    ctx.addPath(shape)
+    ctx.clip()
+
+    // Background: white to a cool light grey.
+    ctx.drawLinearGradient(gradient([rgb(0xFFFFFF), rgb(0xE6EDF7)]),
+                           start: CGPoint(x: 512, y: tile.maxY), end: CGPoint(x: 512, y: tile.minY), options: [])
+
+    // Faint monitor grid.
+    ctx.setStrokeColor(rgb(0x2F6BFF, 0.07))
+    ctx.setLineWidth(6)
+    for y in stride(from: 300.0, through: 724.0, by: 106.0) {
+        ctx.move(to: CGPoint(x: 160, y: y))
+        ctx.addLine(to: CGPoint(x: 864, y: y))
+    }
     ctx.strokePath()
 
-    let dotR = radius * 0.09
-    ctx.setFillColor(CGColor(red: 0.22, green: 0.74, blue: 0.98, alpha: 1.0))
-    ctx.addEllipse(in: CGRect(x: center.x - dotR, y: center.y - dotR, width: dotR * 2, height: dotR * 2))
-    ctx.fillPath()
+    // Heartbeat line.
+    let pulse = CGMutablePath()
+    pulse.move(to: CGPoint(x: 196, y: 500))
+    pulse.addLine(to: CGPoint(x: 352, y: 500))
+    pulse.addLine(to: CGPoint(x: 404, y: 566))
+    pulse.addLine(to: CGPoint(x: 470, y: 300))
+    pulse.addLine(to: CGPoint(x: 552, y: 760))
+    pulse.addLine(to: CGPoint(x: 618, y: 430))
+    pulse.addLine(to: CGPoint(x: 664, y: 500))
+    pulse.addLine(to: CGPoint(x: 790, y: 500))
+    let lineWidth: CGFloat = 62
+
+    // Soft blue glow behind the line.
+    ctx.saveGState()
+    ctx.setShadow(offset: .zero, blur: 38, color: rgb(0x2E8BFF, 0.45))
+    ctx.addPath(pulse)
+    ctx.setLineWidth(lineWidth)
+    ctx.setLineCap(.round)
+    ctx.setLineJoin(.round)
+    ctx.setStrokeColor(rgb(0x18C8F0))
+    ctx.strokePath()
+    ctx.restoreGState()
+
+    // The line itself, filled with a blue→cyan gradient.
+    ctx.saveGState()
+    ctx.addPath(pulse)
+    ctx.setLineWidth(lineWidth)
+    ctx.setLineCap(.round)
+    ctx.setLineJoin(.round)
+    ctx.replacePathWithStrokedPath()
+    ctx.clip()
+    ctx.drawLinearGradient(gradient([rgb(0x2E6BFF), rgb(0x18C8F0)]),
+                           start: CGPoint(x: 196, y: 0), end: CGPoint(x: 800, y: 0),
+                           options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+    ctx.restoreGState()
+
+    // "Live" dot at the end of the line.
+    ctx.saveGState()
+    ctx.setShadow(offset: .zero, blur: 30, color: rgb(0x18C8F0, 0.8))
+    ctx.setFillColor(rgb(0x18C8F0))
+    ctx.fillEllipse(in: CGRect(x: 790, y: 466, width: 68, height: 68))
+    ctx.restoreGState()
+    ctx.setFillColor(rgb(0xFFFFFF))
+    ctx.fillEllipse(in: CGRect(x: 808, y: 484, width: 32, height: 32))
+
+    // Glass sheen from the top edge.
+    ctx.drawLinearGradient(gradient([rgb(0xFFFFFF, 0.22), rgb(0xFFFFFF, 0)]),
+                           start: CGPoint(x: 512, y: tile.maxY), end: CGPoint(x: 512, y: tile.maxY - 260), options: [])
+    ctx.restoreGState()
+
+    // Hairline rim, brighter at the top like Liquid Glass edges.
+    ctx.saveGState()
+    ctx.addPath(shape)
+    ctx.setLineWidth(5)
+    ctx.replacePathWithStrokedPath()
+    ctx.clip()
+    ctx.drawLinearGradient(gradient([rgb(0xFFFFFF, 0.55), rgb(0xFFFFFF, 0.08)]),
+                           start: CGPoint(x: 512, y: tile.maxY), end: CGPoint(x: 512, y: tile.minY), options: [])
     ctx.restoreGState()
 }
 
-func renderIcon(size: Int) -> Data? {
-    let s = CGFloat(size)
-    let rep = NSBitmapImageRep(
-        bitmapDataPlanes: nil,
-        pixelsWide: size,
-        pixelsHigh: size,
-        bitsPerSample: 8,
-        samplesPerPixel: 4,
-        hasAlpha: true,
-        isPlanar: false,
-        colorSpaceName: .deviceRGB,
-        bytesPerRow: 0,
-        bitsPerPixel: 0
-    )!
-    NSGraphicsContext.saveGraphicsState()
-    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
-    guard let ctx = NSGraphicsContext.current?.cgContext else {
-        NSGraphicsContext.restoreGraphicsState()
-        return nil
-    }
-    ctx.setAllowsAntialiasing(true)
+func bitmapContext(_ size: Int) -> CGContext {
+    let ctx = CGContext(data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: 0,
+                        space: colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+    ctx.interpolationQuality = .high
     ctx.setShouldAntialias(true)
+    return ctx
+}
 
-    let colorSpace = CGColorSpaceCreateDeviceRGB()
-    let inset = s * 0.075
-    let rect = CGRect(x: inset, y: inset, width: s - inset * 2, height: s - inset * 2)
-    let corner = rect.width * 0.225
-    let squircle = CGPath(roundedRect: rect, cornerWidth: corner, cornerHeight: corner, transform: nil)
+// Draw once at full size, then downsample for every slot so small sizes stay crisp and consistent.
+let master: CGImage = {
+    let ctx = bitmapContext(Int(canvas))
+    drawIcon(in: ctx)
+    return ctx.makeImage()!
+}()
 
-    // Soft outer glow/shadow
-    ctx.saveGState()
-    ctx.setShadow(offset: CGSize(width: 0, height: -s * 0.015), blur: s * 0.04, color: CGColor(red: 0, green: 0, blue: 0, alpha: 0.45))
-    ctx.addPath(squircle)
-    ctx.setFillColor(CGColor(red: 0.08, green: 0.11, blue: 0.17, alpha: 1.0))
-    ctx.fillPath()
-    ctx.restoreGState()
-
-    // Background slate-midnight gradient
-    ctx.saveGState()
-    ctx.addPath(squircle)
-    ctx.clip()
-    let bgColors = [
-        CGColor(red: 0.13, green: 0.18, blue: 0.27, alpha: 1.0),
-        CGColor(red: 0.04, green: 0.06, blue: 0.10, alpha: 1.0)
-    ] as CFArray
-    if let bgGrad = CGGradient(colorsSpace: colorSpace, colors: bgColors, locations: [0, 1]) {
-        ctx.drawLinearGradient(bgGrad, start: CGPoint(x: s/2, y: rect.maxY), end: CGPoint(x: s/2, y: rect.minY), options: [])
-    }
-
-    // Subtle radial top sheen
-    let sheenColors = [
-        CGColor(red: 0.22, green: 0.54, blue: 0.98, alpha: 0.22),
-        CGColor(red: 0.22, green: 0.54, blue: 0.98, alpha: 0.0)
-    ] as CFArray
-    if let sheenGrad = CGGradient(colorsSpace: colorSpace, colors: sheenColors, locations: [0, 1]) {
-        ctx.drawRadialGradient(
-            sheenGrad,
-            startCenter: CGPoint(x: s * 0.5, y: s * 0.72),
-            startRadius: 0,
-            endCenter: CGPoint(x: s * 0.5, y: s * 0.72),
-            endRadius: s * 0.55,
-            options: []
-        )
-    }
-    ctx.restoreGState()
-
-    // Subtle specular rim
-    ctx.saveGState()
-    ctx.addPath(squircle)
-    ctx.setStrokeColor(CGColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.18))
-    ctx.setLineWidth(max(1, s * 0.014))
-    ctx.strokePath()
-    ctx.restoreGState()
-
-    let center = CGPoint(x: s * 0.5, y: s * 0.5)
-    let gaugeR = s * 0.345
-    let trackW = max(1.5, s * 0.055)
-
-    // Gauge track
-    ctx.saveGState()
-    ctx.setLineWidth(trackW)
-    ctx.setLineCap(.round)
-    ctx.setStrokeColor(CGColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.13))
-    ctx.addArc(center: center, radius: gaugeR, startAngle: .pi * 1.25, endAngle: -.pi * 0.25, clockwise: true)
-    ctx.strokePath()
-    ctx.restoreGState()
-
-    // Luminous sky-blue to electric-blue progress arc (clipped stroke gradient)
-    ctx.saveGState()
-    let arcPath = CGMutablePath()
-    arcPath.addArc(center: center, radius: gaugeR, startAngle: .pi * 1.25, endAngle: .pi * 0.14, clockwise: true)
-    let stroked = arcPath.copy(strokingWithWidth: trackW, lineCap: .round, lineJoin: .round, miterLimit: 10)
-    ctx.addPath(stroked)
-    ctx.clip()
-    let arcColors = [
-        CGColor(red: 0.22, green: 0.74, blue: 0.98, alpha: 1.0),
-        CGColor(red: 0.15, green: 0.39, blue: 0.96, alpha: 1.0)
-    ] as CFArray
-    if let arcGrad = CGGradient(colorsSpace: colorSpace, colors: arcColors, locations: [0, 1]) {
-        ctx.drawLinearGradient(
-            arcGrad,
-            start: CGPoint(x: center.x - gaugeR, y: center.y),
-            end: CGPoint(x: center.x + gaugeR, y: center.y + gaugeR * 0.5),
-            options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]
-        )
-    }
-    ctx.restoreGState()
-
-    // Pure vector bright-white 6-blade turbine
-    drawTurbine(ctx: ctx, center: center, radius: s * 0.235)
-
-    NSGraphicsContext.restoreGraphicsState()
-    return rep.representation(using: .png, properties: [:])
+func renderIcon(size: Int) -> Data? {
+    let ctx = bitmapContext(size)
+    ctx.draw(master, in: CGRect(x: 0, y: 0, width: size, height: size))
+    guard let image = ctx.makeImage() else { return nil }
+    return NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])
 }
 
 let specs: [(Int, String)] = [

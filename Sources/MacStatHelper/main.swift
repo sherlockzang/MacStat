@@ -145,7 +145,60 @@ private func handleCommandLine(_ parts: [String]) -> Bool {
     }
 }
 
-private func runDaemon() -> Int32 {
+/// Only root and the user logged in at the console may drive the daemon.
+/// The socket itself stays world-connectable so the GUI app needs no privileges to reach it.
+private func isAuthorizedPeer(uid: uid_t) -> Bool {
+    if uid == 0 { return true }
+    var st = stat()
+    guard stat("/dev/console", &st) == 0 else { return false }
+    return st.st_uid != 0 && st.st_uid == uid
+}
+
+private func setSocketTimeouts(_ fd: Int32, seconds: Int) {
+    var tv = timeval(tv_sec: seconds, tv_usec: 0)
+    let len = socklen_t(MemoryLayout<timeval>.size)
+    _ = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, len)
+    _ = setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, len)
+    var one: Int32 = 1
+    _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+}
+
+/// Seconds on a clock that stops while the Mac sleeps, so a lid-closed night never looks like a crash.
+private func uptimeSeconds() -> Double {
+    Double(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)) / 1_000_000_000
+}
+
+/// Fan watchdog. While a lease is held the daemon stays resident; if the app stops renewing it
+/// (crash, force quit, hang) the daemon hands the fans back to macOS when it expires.
+private struct FanLease {
+    private(set) var deadline: Double?
+
+    var isActive: Bool { deadline != nil }
+
+    mutating func renew(seconds: Int, now: Double) {
+        deadline = seconds > 0 ? now + Double(seconds) : nil
+    }
+
+    mutating func cancel() { deadline = nil }
+
+    /// Milliseconds poll() may wait before the lease must be checked again.
+    func pollTimeoutMs(now: Double, idleMs: Int32) -> Int32 {
+        guard let deadline else { return idleMs }
+        let remaining = max(0, deadline - now)
+        return Int32(min(5.0, remaining + 0.05) * 1000)
+    }
+
+    func isExpired(now: Double) -> Bool {
+        guard let deadline else { return false }
+        return now >= deadline
+    }
+}
+
+private func log(_ message: String) {
+    fputs("macstat-helper: \(message)\n", stderr)
+}
+
+private func runDaemon(socketPath path: String) -> Int32 {
     let sentinel = UnsafeMutablePointer<Int32>.allocate(capacity: 0)
     var fdsPtr: UnsafeMutablePointer<Int32> = sentinel
     var count: Int = 0
@@ -159,13 +212,16 @@ private func runDaemon() -> Int32 {
     } else {
         if fdsPtr != sentinel { free(fdsPtr) }
         sentinel.deallocate()
-        let path = "/var/run/local.macstat.helper.sock"
         unlink(path)
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { return 1 }
         var addr = sockaddr_un()
         addr.sun_family = sa_family_t(AF_UNIX)
         let pathBytes = Array(path.utf8)
+        guard pathBytes.count < MemoryLayout.size(ofValue: addr.sun_path) else {
+            close(fd)
+            return 1
+        }
         withUnsafeMutableBytes(of: &addr.sun_path) { raw in
             for (i, b) in pathBytes.enumerated() { raw[i] = b }
             raw[pathBytes.count] = 0
@@ -183,23 +239,39 @@ private func runDaemon() -> Int32 {
         socketFD = fd
     }
 
-    // Idle exit after 30 seconds of inactivity so background RAM is 0 MB.
+    // Idle exit after 30 seconds of inactivity so background RAM is 0 MB,
+    // except while a fan lease is held: then the daemon must stay to act as the watchdog.
     let idleTimeoutMs: Int32 = 30_000
+    var lease = FanLease()
     while true {
         var pfd = pollfd(fd: socketFD, events: Int16(POLLIN), revents: 0)
-        let pr = poll(&pfd, 1, idleTimeoutMs)
-        if pr <= 0 {
+        let pr = poll(&pfd, 1, lease.pollTimeoutMs(now: uptimeSeconds(), idleMs: idleTimeoutMs))
+        if pr < 0 {
+            if errno == EINTR { continue }
             break
         }
+        if lease.isExpired(now: uptimeSeconds()) {
+            let restored = autoAllFans()
+            log("lease expired without renewal; automatic fan control restored: \(restored ? "ok" : "failed")")
+            lease.cancel()
+        }
+        if pr == 0 {
+            if lease.isActive { continue }
+            break
+        }
+
         let clientFD = accept(socketFD, nil, nil)
         guard clientFD >= 0 else { continue }
 
         var uid: uid_t = 0
         var gid: gid_t = 0
-        guard getpeereid(clientFD, &uid, &gid) == 0 else {
+        guard getpeereid(clientFD, &uid, &gid) == 0, isAuthorizedPeer(uid: uid) else {
             close(clientFD)
             continue
         }
+
+        // A silent or slow client must never block the single-threaded daemon.
+        setSocketTimeouts(clientFD, seconds: 2)
 
         var buf = [CChar](repeating: 0, count: 256)
         let n = recv(clientFD, &buf, buf.count - 1, 0)
@@ -209,7 +281,16 @@ private func runDaemon() -> Int32 {
             let line = String(decoding: bytes, as: UTF8.self)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             let parts = line.split(separator: " ", omittingEmptySubsequences: true).map(String.init)
-            ok = handleCommandLine(parts)
+            if parts.first == "lease" {
+                if parts.count == 2, let v = Int(parts[1]), (0...600).contains(v) {
+                    lease.renew(seconds: v, now: uptimeSeconds())
+                    ok = true
+                }
+            } else {
+                ok = handleCommandLine(parts)
+                // Fans are back under macOS control: nothing left to guard.
+                if ok && parts.first == "auto-all" { lease.cancel() }
+            }
         }
         let resp = ok ? "OK\n" : "ERR\n"
         resp.withCString { _ = send(clientFD, $0, strlen($0), 0) }
@@ -221,7 +302,10 @@ private func runDaemon() -> Int32 {
 
 let args = Array(CommandLine.arguments.dropFirst())
 if args.first == "--daemon" {
-    exit(runDaemon())
+    // `--socket <path>` exists for local testing only; launchd always passes the fixed system path.
+    var socketPath = "/var/run/local.macstat.helper.sock"
+    if args.count == 3, args[1] == "--socket" { socketPath = args[2] }
+    exit(runDaemon(socketPath: socketPath))
 } else if handleCommandLine(args) {
     exit(0)
 } else {

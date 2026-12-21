@@ -40,6 +40,7 @@ public final class FanController: @unchecked Sendable {
         didSet {
             defaults.set(mode.rawValue, forKey: modeKey)
             curveEngine.resetState()
+            syncHeartbeat()
         }
     }
 
@@ -169,7 +170,9 @@ public final class FanController: @unchecked Sendable {
             let item = DispatchWorkItem { [weak self] in
                 guard let strongSelf = self else { return }
                 strongSelf.helper.sendAsync(.setFan(index: fanIndex, manual: true, rpm: rpm)) { [weak strongSelf] res in
-                    if case let .failure(err) = res {
+                    guard case let .failure(err) = res else { return }
+                    // Controller state is owned by the main thread; the helper replies on a background queue.
+                    DispatchQueue.main.async {
                         strongSelf?.lastErrorMessage = err.localizedDescription
                         if !err.localizedDescription.contains("-128") {
                             strongSelf?.onError?(err.localizedDescription)
@@ -242,11 +245,68 @@ public final class FanController: @unchecked Sendable {
         }
     }
 
+    /// Called on a normal quit. Fans are either handed back to macOS (which also clears the daemon's
+    /// lease) or, when the user chose to keep them as set, the lease is cancelled explicitly so the
+    /// watchdog does not undo that choice. Only a crash or force quit leaves a lease to expire.
     public func restoreAutoIfNeededOnQuit() {
-        guard restoreAutoOnQuit, helper.isDaemonInstalled else { return }
-        let anyManual = smc.readFans().contains(where: \.isManual)
-        if mode != .system || anyManual {
-            try? helper.send(.autoAll, allowAdminPrompt: false)
+        stopHeartbeatTimer()
+        heartbeatQueue.sync {} // let an in-flight renewal finish before the final command
+        guard helper.isDaemonInstalled else { return }
+        if restoreAutoOnQuit {
+            let anyManual = smc.readFans().contains(where: \.isManual)
+            if mode != .system || anyManual {
+                if (try? helper.send(.autoAll, allowAdminPrompt: false)) != nil { return }
+            }
+        }
+        try? helper.send(.lease(seconds: 0), allowAdminPrompt: false)
+    }
+
+    // MARK: - Watchdog heartbeat
+
+    public static let leaseSeconds = 30
+    private static let heartbeatInterval: DispatchTimeInterval = .seconds(5)
+    private let heartbeatQueue = DispatchQueue(label: "local.macstat.fan.heartbeat", qos: .utility)
+    private var heartbeatTimer: DispatchSourceTimer?
+    private var napActivity: NSObjectProtocol?
+
+    public var isHeartbeatActive: Bool { heartbeatTimer != nil }
+
+    /// Starts or stops lease renewals to match the fan mode, the watchdog preference and whether the
+    /// helper daemon is installed. Call on the main thread; cheap to call repeatedly.
+    public func syncHeartbeat() {
+        let wanted = mode != .system && AppPreferences.shared.fanWatchdogEnabled && helper.isDaemonInstalled
+        guard wanted != (heartbeatTimer != nil) else { return }
+        if wanted {
+            // App Nap could stretch timers past the lease and make the watchdog fire on a healthy app.
+            napActivity = ProcessInfo.processInfo.beginActivity(
+                options: [.userInitiatedAllowingIdleSystemSleep],
+                reason: "MacStat fan watchdog heartbeat"
+            )
+            let helper = self.helper
+            let timer = DispatchSource.makeTimerSource(queue: heartbeatQueue)
+            timer.schedule(deadline: .now(), repeating: Self.heartbeatInterval, leeway: .seconds(1))
+            timer.setEventHandler {
+                // Older helpers answer ERR to unknown commands; that only means no watchdog.
+                try? helper.send(.lease(seconds: Self.leaseSeconds), allowAdminPrompt: false)
+            }
+            timer.resume()
+            heartbeatTimer = timer
+        } else {
+            stopHeartbeatTimer()
+            let helper = self.helper
+            // Queued behind any in-flight renewal, so the cancel always lands last.
+            heartbeatQueue.async {
+                try? helper.send(.lease(seconds: 0), allowAdminPrompt: false)
+            }
+        }
+    }
+
+    private func stopHeartbeatTimer() {
+        heartbeatTimer?.cancel()
+        heartbeatTimer = nil
+        if let napActivity {
+            ProcessInfo.processInfo.endActivity(napActivity)
+            self.napActivity = nil
         }
     }
 }

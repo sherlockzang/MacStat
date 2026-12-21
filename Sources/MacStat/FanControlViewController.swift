@@ -503,7 +503,10 @@ public final class FanControlViewController: NSViewController, NSTableViewDataSo
         DispatchQueue.global(qos: .userInitiated).async {
             do {
                 try HelperClient.shared.installPrivilegedHelper()
-                DispatchQueue.main.async { self.helperBanner.isHidden = true }
+                DispatchQueue.main.async {
+                    self.helperBanner.isHidden = true
+                    FanController.shared.syncHeartbeat()
+                }
             } catch {
                 DispatchQueue.main.async {
                     if !error.localizedDescription.contains("-128") {
@@ -587,10 +590,12 @@ public final class FanControlViewController: NSViewController, NSTableViewDataSo
         menu.addItem(.separator())
         let copyReadout = menu.addItem(withTitle: "复制传感器读数", action: #selector(copySensorFromMenu(_:)), keyEquivalent: "")
         copyReadout.target = self
-        copyReadout.representedObject = "\(s.label) [\(s.key)]: \(MacStatFormat.temp(s.celsius))"
-        let copyKey = menu.addItem(withTitle: "复制 SMC 键 (\(s.key))", action: #selector(copySensorFromMenu(_:)), keyEquivalent: "")
-        copyKey.target = self
-        copyKey.representedObject = s.key
+        copyReadout.representedObject = s.isComputed ? "\(s.label): \(MacStatFormat.temp(s.celsius))" : "\(s.label) [\(s.key)]: \(MacStatFormat.temp(s.celsius))"
+        if !s.isComputed {
+            let copyKey = menu.addItem(withTitle: "复制 SMC 键 (\(s.key))", action: #selector(copySensorFromMenu(_:)), keyEquivalent: "")
+            copyKey.target = self
+            copyKey.representedObject = s.key
+        }
     }
 
     @objc private func toggleFavFromMenu(_ item: NSMenuItem) {
@@ -698,7 +703,7 @@ public final class FanControlViewController: NSViewController, NSTableViewDataSo
                 let tag = NativeUI.tempStatusTag(s.celsius)
                 tf.stringValue = tag == nil ? MacStatFormat.temp(s.celsius) : "▲ \(MacStatFormat.temp(s.celsius))"
                 tf.textColor = NativeUI.tempStatusColor(s.celsius)
-                tf.toolTip = "\(s.label) [\(s.key)]: \(MacStatFormat.temp(s.celsius))"
+                tf.toolTip = "\(sourceNote(for: s)): \(MacStatFormat.temp(s.celsius))"
             }
             return cell
         }
@@ -724,9 +729,16 @@ public final class FanControlViewController: NSViewController, NSTableViewDataSo
         }()
         if let tf = cell.textField {
             tf.stringValue = s.label
-            tf.toolTip = "\(s.label) (SMC: \(s.key))"
+            tf.toolTip = sourceNote(for: s)
         }
         return cell
+    }
+
+    /// Tooltip text: the SMC key for hardware sensors, the source count for derived averages.
+    private func sourceNote(for s: TempSensorReading) -> String {
+        guard s.isComputed else { return "\(s.label) (SMC: \(s.key))" }
+        let count = allSensors.filter { $0.group == s.group && !$0.isComputed }.count
+        return "\(s.label)（由 \(count) 个核心计算）"
     }
 
     @objc private func starClicked(_ sender: NSButton) {

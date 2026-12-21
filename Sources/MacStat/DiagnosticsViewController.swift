@@ -265,25 +265,33 @@ public final class DiagnosticsViewController: NSViewController, NSTableViewDataS
 
     public func refresh() {
         recordSwitch.state = AppPreferences.shared.timelineHistoryEnabled ? .on : .off
-        let pts = TimelineHistoryStore.shared.pointsSnapshot()
-        chartView.points = pts
-        if chartView.selectedIndex == nil, !pts.isEmpty {
-            chartView.selectLatest()
-        } else {
-            updateSelection(index: chartView.selectedIndex)
+        // Only hand new data to the chart when the history actually changed: every assignment
+        // copies up to 300 points and triggers a full redraw.
+        let revision = TimelineHistoryStore.shared.currentRevision
+        if revision != shownRevision {
+            shownRevision = revision
+            let pts = TimelineHistoryStore.shared.pointsSnapshot()
+            chartView.points = pts
+            if chartView.selectedIndex == nil, !pts.isEmpty {
+                chartView.selectLatest()
+            } else {
+                updateSelection(index: chartView.selectedIndex)
+            }
         }
 
         let events = AlertEngine.shared.recentEvents
+        let text: String
         if events.isEmpty {
-            alertLogLabel.stringValue = "暂无告警记录"
+            text = "暂无告警记录"
         } else {
-            let tf = DateFormatter()
-            tf.dateFormat = "HH:mm:ss"
-            alertLogLabel.stringValue = events.prefix(4).map {
-                "\(tf.string(from: $0.timestamp)) [\($0.isRecovery ? "恢复" : "告警")] \($0.message)"
+            text = events.prefix(4).map {
+                "\(clockFormatter.string(from: $0.timestamp)) [\($0.isRecovery ? "恢复" : "告警")] \($0.message)"
             }.joined(separator: "\n")
         }
+        if alertLogLabel.stringValue != text { alertLogLabel.stringValue = text }
     }
+
+    private var shownRevision: UInt64?
 
     private let clockFormatter: DateFormatter = {
         let f = DateFormatter()

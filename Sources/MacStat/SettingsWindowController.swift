@@ -28,6 +28,7 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
     private let basisExplainLabel = NSTextField(wrappingLabelWithString: "")
     private let sleepPolicyPopup = NSPopUpButton()
     private let restoreOnQuitSwitch = NSSwitch()
+    private let watchdogSwitch = NSSwitch()
     private let timelineSwitch = NSSwitch()
     private let loginSwitch = NSSwitch()
     private let helperStatusLabel = NSTextField(labelWithString: "")
@@ -106,6 +107,9 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
 
         win.contentView = root
         refreshPreview()
+        // Measure every pane now that the views are in the window, then center the sized window.
+        sizeWindowForTallestPane()
+        win.center()
     }
 
     required init?(coder: NSCoder) {
@@ -114,6 +118,57 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
 
     @objc private func selectSection() {
         tabView.selectTabViewItem(at: navigation.selectedSegment)
+        clearAutomaticFocus()
+    }
+
+    /// NSTabView hands focus to the new pane's first key view, which put the cursor into the alert
+    /// threshold field (text selected) on every switch. Nothing should take focus until the user clicks
+    /// it or presses Tab.
+    private func clearAutomaticFocus() {
+        window?.makeFirstResponder(nil)
+    }
+
+    /// Gives the window one fixed height: the tallest pane's natural height. Measured once when the
+    /// window is built, so switching panes never resizes (or animates) the window; shorter panes simply
+    /// keep their content at the top.
+    private func sizeWindowForTallestPane() {
+        guard let window else { return }
+        let current = tabView.indexOfTabViewItem(tabView.selectedTabViewItem ?? tabView.tabViewItem(at: 0))
+        var tallestPage: CGFloat = 0
+        for index in 0..<tabView.numberOfTabViewItems {
+            tabView.selectTabViewItem(at: index)
+            if let needed = neededPageHeight() { tallestPage = max(tallestPage, needed) }
+        }
+        tabView.selectTabViewItem(at: max(0, current))
+        guard tallestPage > 0 else { return }
+
+        let chrome = window.contentLayoutRect.height - tabView.frame.height
+        var contentHeight = (tallestPage + chrome).rounded(.up)
+        if let screen = window.screen ?? NSScreen.main {
+            let titleBar = window.frame.height - window.contentLayoutRect.height
+            contentHeight = min(contentHeight, screen.visibleFrame.height - titleBar)
+        }
+        window.setContentSize(NSSize(width: window.contentLayoutRect.width, height: contentHeight))
+    }
+
+    /// Height the selected pane needs: from its top to its lowest real content, plus a bottom margin.
+    private func neededPageHeight() -> CGFloat? {
+        guard let window, let page = tabView.selectedTabViewItem?.view else { return nil }
+        window.layoutIfNeeded()
+        page.layoutSubtreeIfNeeded()
+
+        func leaves(_ v: NSView) -> [NSView] {
+            if v.isHiddenOrHasHiddenAncestor { return [] }
+            if v is NSScrollView { return [v] }            // a list counts as one block
+            if v.subviews.isEmpty {
+                // Plain NSView leaves are flexible spacers, not content.
+                return type(of: v) == NSView.self || v.frame.height <= 1 ? [] : [v]
+            }
+            return v.subviews.flatMap(leaves)
+        }
+        guard let lowest = leaves(page).map({ page.convert($0.bounds, from: $0).minY }).min() else { return nil }
+        let bottomPadding: CGFloat = 16
+        return page.bounds.height - lowest + bottomPadding   // non-flipped: minY is distance from the bottom
     }
 
     public func show(tab: Int) {
@@ -121,6 +176,7 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
         selectSection()
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
+        clearAutomaticFocus()   // becoming key also picks an initial first responder
         refreshPreview()
     }
 
@@ -196,7 +252,8 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
         scroll.layer?.cornerCurve = .continuous
         scroll.layer?.cornerRadius = 10
         scroll.layer?.masksToBounds = true
-        scroll.heightAnchor.constraint(equalToConstant: 215).isActive = true
+        let moduleListHeight = scroll.heightAnchor.constraint(equalToConstant: 215)
+        moduleListHeight.isActive = true
 
         let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("mod"))
         col.width = 360
@@ -206,6 +263,10 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
         moduleTable.dataSource = self
         moduleTable.delegate = self
         scroll.documentView = moduleTable
+        // Size the list to all of its rows (including the inset style's padding) so nothing is cut off.
+        moduleTable.reloadData()
+        let fullHeight = moduleTable.intrinsicContentSize.height
+        if fullHeight > 0 { moduleListHeight.constant = fullHeight }
 
         let upBtn = NSButton(title: "上移", target: self, action: #selector(moveModuleUp))
         let downBtn = NSButton(title: "下移", target: self, action: #selector(moveModuleDown))
@@ -221,11 +282,6 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
         tableRow.spacing = 8
         stack.addArrangedSubview(tableRow)
         tableRow.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-
-        let tip = NSTextField(labelWithString: "超过 230 点时自动压缩显示，优先保留列表顶部的项目。")
-        tip.font = .systemFont(ofSize: 11)
-        tip.textColor = .secondaryLabelColor
-        stack.addArrangedSubview(tip)
 
         NSLayoutConstraint.activate([
             stack.topAnchor.constraint(equalTo: view.topAnchor, constant: 12),
@@ -575,14 +631,23 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
         restoreOnQuitSwitch.target = self
         restoreOnQuitSwitch.action = #selector(restoreQuitToggled)
 
+        watchdogSwitch.state = AppPreferences.shared.fanWatchdogEnabled ? .on : .off
+        watchdogSwitch.target = self
+        watchdogSwitch.action = #selector(watchdogToggled)
+        let watchdogNote = NSTextField(wrappingLabelWithString: "MacStat 崩溃或被强制退出后，风扇服务会在约 \(FanController.leaseSeconds) 秒内把风扇交还给 macOS。正常退出不受影响。")
+        watchdogNote.font = .systemFont(ofSize: 11)
+        watchdogNote.textColor = .secondaryLabelColor
+
         let fanCard = makeGroupedCard(rows: [
             formRow("转速百分比基准", basisPopup),
             formRow("睡眠与唤醒", sleepPolicyPopup),
-            formRow("退出时恢复自动调速", restoreOnQuitSwitch)
+            formRow("退出时恢复自动调速", restoreOnQuitSwitch),
+            formRow("异常退出时自动恢复风扇", watchdogSwitch)
         ])
         stack.addArrangedSubview(fanCard)
         fanCard.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         stack.addArrangedSubview(basisExplainLabel)
+        stack.addArrangedSubview(watchdogNote)
 
         // System integration grouped card
         loginSwitch.state = (SMAppService.mainApp.status == .enabled) ? .on : .off
@@ -690,6 +755,10 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
         FanController.shared.restoreAutoOnQuit = (restoreOnQuitSwitch.state == .on)
     }
 
+    @objc private func watchdogToggled() {
+        AppPreferences.shared.fanWatchdogEnabled = (watchdogSwitch.state == .on)
+    }
+
     @objc private func timelineToggled() {
         AppPreferences.shared.timelineHistoryEnabled = (timelineSwitch.state == .on)
     }
@@ -715,7 +784,10 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
                 } else {
                     try HelperClient.shared.installPrivilegedHelper()
                 }
-                DispatchQueue.main.async { self.updateHelperRow() }
+                DispatchQueue.main.async {
+                    self.updateHelperRow()
+                    FanController.shared.syncHeartbeat()
+                }
             } catch {
                 DispatchQueue.main.async {
                     if !error.localizedDescription.contains("-128") {

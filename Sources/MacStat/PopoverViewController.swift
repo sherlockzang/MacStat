@@ -364,6 +364,7 @@ public final class PopoverViewController: NSViewController {
         DispatchQueue.global(qos: .userInitiated).async {
             do {
                 try HelperClient.shared.installPrivilegedHelper()
+                DispatchQueue.main.async { FanController.shared.syncHeartbeat() }
             } catch {
                 DispatchQueue.main.async {
                     if !error.localizedDescription.contains("-128") {
@@ -378,6 +379,7 @@ public final class PopoverViewController: NSViewController {
         DispatchQueue.global(qos: .userInitiated).async {
             do {
                 try HelperClient.shared.uninstallPrivilegedHelper()
+                DispatchQueue.main.async { FanController.shared.syncHeartbeat() }
             } catch {
                 DispatchQueue.main.async {
                     if !error.localizedDescription.contains("-128") {
